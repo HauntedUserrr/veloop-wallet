@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { currencies, Ledger, Wallet, Withdrawal } from './models.js';
 import { PayoutError } from './payout.js';
 
-export async function adjustWallet(userId, input) {
+export async function adjustWallet(userId, input, actor) {
   const { adjustmentId, currency, type, amount, description } = input ?? {};
   if (!input || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some(field => !['adjustmentId', 'currency', 'type', 'amount', 'description'].includes(field))
@@ -52,7 +52,7 @@ export async function adjustWallet(userId, input) {
 
     const [entry] = await Ledger.create([{
       ...identity, currency, type, amount, balanceBefore, balanceAfter,
-      source: credit ? 'ADMIN_CREDIT' : 'ADMIN_DEBIT', description: description.trim(), actor: 'review-service',
+      source: credit ? 'ADMIN_CREDIT' : 'ADMIN_DEBIT', description: description.trim(), actor,
     }], { session });
     return { entry, replayed: false };
   }, { writeConcern: { w: 'majority' } });

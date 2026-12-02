@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { currencies, Ledger, User, Wallet, Withdrawal } from './models.js';
+import { currencies, DemoBudget, Ledger, User, Wallet, Withdrawal } from './models.js';
 import { PayoutError, withdrawalView } from './payout.js';
 
 const openingCredits = [
@@ -13,9 +13,27 @@ const openingCredits = [
   ['spins', 3, 'BONUS', 'Opening spins'],
 ];
 
-export function createDemoWallet() {
+export async function createDemoWallet(demoKeyHash, dailyLimit) {
+  const existing = await User.findOne({ demoKeyHash, demo: true }).select('name').lean();
+  if (existing) return { user: { id: String(existing._id), name: existing.name }, created: false };
+
+  const day = new Date().toISOString().slice(0, 10);
+  try {
+    await DemoBudget.updateOne({ _id: day }, { $setOnInsert: { issued: 0 } }, { upsert: true });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+  }
+
   return mongoose.connection.transaction(async session => {
-    const [user] = await User.create([{ name: 'Demo user', demo: true }], { session });
+    const returning = await User.findOne({ demoKeyHash, demo: true }).select('name').session(session).lean();
+    if (returning) return { user: { id: String(returning._id), name: returning.name }, created: false };
+
+    const budget = await DemoBudget.updateOne({ _id: day, issued: { $lt: dailyLimit } },
+      { $inc: { issued: 1 } }, { session });
+    if (!budget.modifiedCount) {
+      throw new PayoutError(429, 'DEMO_QUOTA_REACHED', 'New demo wallets are unavailable today. Try again tomorrow.');
+    }
+    const [user] = await User.create([{ name: 'Demo user', demo: true, demoKeyHash }], { session });
     const balances = Object.fromEntries(currencies.map(currency => [currency, 0]));
     const entries = openingCredits.map(([currency, amount, source, description]) => {
       const balanceBefore = balances[currency];
@@ -28,8 +46,13 @@ export function createDemoWallet() {
 
     await Wallet.create([{ _id: user._id, balances }], { session });
     await Ledger.insertMany(entries, { session });
-    return { id: String(user._id), name: user.name };
-  }, { writeConcern: { w: 'majority' } });
+    return { user: { id: String(user._id), name: user.name }, created: true };
+  }, { writeConcern: { w: 'majority' } }).catch(async error => {
+    if (error.code !== 11000 || !error.keyPattern?.demoKeyHash) throw error;
+    const winner = await User.findOne({ demoKeyHash, demo: true }).select('name').lean();
+    if (!winner) throw error;
+    return { user: { id: String(winner._id), name: winner.name }, created: false };
+  });
 }
 
 export async function listTransactions(userId, page, limit, session = null) {

@@ -43,17 +43,30 @@
           {
             "key": "Accept",
             "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{demoKey}}"
           }
         ],
         "url": "{{baseUrl}}/api/auth/demo"
       },
       "event": [
         {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.collectionVariables.get('demoKey')) pm.collectionVariables.set('demoKey', pm.variables.replaceIn('{{$guid}}'));"
+            ]
+          }
+        },
+        {
           "listen": "test",
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.response.to.have.status(201);",
+              "pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
               "pm.collectionVariables.set('token', pm.response.json().token);",
               "pm.collectionVariables.set('withdrawalKey', pm.variables.replaceIn('{{$guid}}'));"
             ]
@@ -240,8 +253,33 @@
     },
     {
       "name": "Optional reviewer action",
-      "description": "Set reviewerToken in a private Postman environment only if the service has a reviewer token configured.",
+      "description": "Set reviewerCode in a private Postman environment, then exchange it for a reviewer session. Use only sample data.",
       "item": [
+        {
+          "name": "Start reviewer session",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{reviewerCode}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/session"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.response.to.have.status(200);",
+                  "pm.environment.set('reviewerToken', pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
         {
           "name": "Reject and refund",
           "request": {

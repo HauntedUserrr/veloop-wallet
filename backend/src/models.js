@@ -6,7 +6,15 @@ const { ObjectId } = mongoose.Schema.Types;
 const user = new mongoose.Schema({
   name: { type: String, required: true },
   demo: { type: Boolean, default: false },
+  demoKeyHash: { type: String, select: false },
 }, { timestamps: true });
+
+user.index({ demoKeyHash: 1 }, { unique: true, partialFilterExpression: { demoKeyHash: { $type: 'string' } } });
+
+const demoBudget = new mongoose.Schema({
+  _id: String,
+  issued: { type: Number, required: true },
+}, { versionKey: false });
 
 const wallet = new mongoose.Schema({
   _id: { type: ObjectId, ref: 'User' },
@@ -73,6 +81,7 @@ const withdrawalEvent = new mongoose.Schema({
 withdrawalEvent.index({ withdrawalId: 1, createdAt: 1 });
 
 export const User = mongoose.model('User', user);
+export const DemoBudget = mongoose.model('DemoBudget', demoBudget);
 export const Wallet = mongoose.model('Wallet', wallet);
 export const Ledger = mongoose.model('WalletTransaction', entry);
 export const PayoutOption = mongoose.model('PayoutOption', payoutOption);
@@ -85,5 +94,5 @@ export async function connectDatabase(uri) {
   if (!topology.setName && topology.msg !== 'isdbgrid') {
     throw new Error('Use a MongoDB replica set or sharded cluster for wallet transactions.');
   }
-  await Promise.all([User, Wallet, Ledger, PayoutOption, Withdrawal, WithdrawalEvent].map(model => model.init()));
+  await Promise.all([User, DemoBudget, Wallet, Ledger, PayoutOption, Withdrawal, WithdrawalEvent].map(model => model.init()));
 }

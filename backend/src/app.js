@@ -1,5 +1,5 @@
 import express from 'express';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import jwt from 'jsonwebtoken';
@@ -35,7 +35,8 @@ function pageQuery(req, extra = []) {
   return { page, limit };
 }
 
-export function createApp({ jwtSecret, payoutKey, reviewerToken, demoEnabled = false, clientOrigin, trustProxy = 0 }) {
+export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredentials,
+  demoEnabled = false, demoDailyLimit = 100, clientOrigin, trustProxy = 0 }) {
   const app = express();
   app.disable('x-powered-by');
   if (trustProxy) app.set('trust proxy', trustProxy);
@@ -65,13 +66,18 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, demoEnabled = f
     handler: (_req, res) => errorResponse(res, 429, 'Too many demo requests. Try again later.'),
   });
 
-  app.post('/api/auth/demo', demoLimit, async (_req, res) => {
+  app.post('/api/auth/demo', demoLimit, async (req, res) => {
     if (!demoEnabled) return errorResponse(res, 404, 'Demo sign-in is disabled.');
-    const user = await createDemoWallet();
+    const demoKey = req.get('Idempotency-Key');
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(demoKey ?? '')) {
+      return errorResponse(res, 422, 'Supply a random UUID v4 in the Idempotency-Key header.');
+    }
+    const demoKeyHash = createHash('sha256').update(demoKey.toLowerCase()).digest('hex');
+    const { user, created } = await createDemoWallet(demoKeyHash, demoDailyLimit);
     const token = jwt.sign({}, jwtSecret, {
       subject: user.id, algorithm: 'HS256', issuer, audience, expiresIn: '2h',
     });
-    res.status(201).json({ token, user });
+    res.status(created ? 201 : 200).json({ token, user });
   });
 
   app.use(['/api/wallet', '/api/payout', '/api/withdrawals'], async (req, res, next) => {
@@ -153,8 +159,11 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, demoEnabled = f
   });
 
   const json = express.json({ limit: '4kb', inflate: false });
-  const reviewerDigest = reviewerToken && createHash('sha256').update(reviewerToken).digest();
-  const matchesReviewerToken = token => token && timingSafeEqual(createHash('sha256').update(token).digest(), reviewerDigest);
+  const configuredReviewers = reviewerCredentials ?? (reviewerToken ? { 'review-service': reviewerToken } : {});
+  const reviewers = new Map(Object.entries(configuredReviewers).map(([id, code]) => [id, {
+    digest: createHash('sha256').update(code).digest(),
+    sessionKey: createHmac('sha256', jwtSecret).update(JSON.stringify([reviewerAudience, id, code])).digest(),
+  }]));
   const reviewLimit = rateLimit({
     limit: 120, windowMs: 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
     keyGenerator: req => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? ''),
@@ -167,28 +176,34 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, demoEnabled = f
     handler: (_req, res) => errorResponse(res, 429, 'Too many sign-in attempts. Try again later.'),
   });
   app.post('/api/admin/session', loginLimit, (req, res) => {
-    if (!reviewerDigest) return errorResponse(res, 404, 'Endpoint not found.');
-    if (!matchesReviewerToken(bearer(req))) return errorResponse(res, 403, 'Reviewer access required.');
-    const token = jwt.sign({}, reviewerDigest, {
-      subject: 'review-service', algorithm: 'HS256', issuer, audience: reviewerAudience, expiresIn: '20m',
+    if (!reviewers.size) return errorResponse(res, 404, 'Endpoint not found.');
+    const digest = createHash('sha256').update(bearer(req) ?? '').digest();
+    const reviewer = [...reviewers].find(([, account]) => timingSafeEqual(digest, account.digest));
+    if (!reviewer) return errorResponse(res, 403, 'Reviewer access required.');
+    const [id, account] = reviewer;
+    const token = jwt.sign({}, account.sessionKey, {
+      subject: id, algorithm: 'HS256', issuer, audience: reviewerAudience, expiresIn: '20m',
     });
     res.json({ token });
   });
-  app.use('/api/admin', (req, res, next) => {
-    if (!reviewerDigest) return errorResponse(res, 404, 'Endpoint not found.');
+  app.use('/api/admin', reviewLimit, (req, res, next) => {
+    if (!reviewers.size) return errorResponse(res, 404, 'Endpoint not found.');
     const token = bearer(req);
-    if (matchesReviewerToken(token)) return next();
     try {
-      jwt.verify(token, reviewerDigest, {
-        algorithms: ['HS256'], issuer, audience: reviewerAudience, subject: 'review-service',
+      const id = jwt.decode(token)?.sub;
+      const account = reviewers.get(id);
+      if (!account) return errorResponse(res, 403, 'Reviewer access required.');
+      jwt.verify(token, account.sessionKey, {
+        algorithms: ['HS256'], issuer, audience: reviewerAudience, subject: id,
       });
+      req.reviewerId = id;
     } catch {
       return errorResponse(res, 403, 'Reviewer access required.');
     }
     next();
   });
 
-  app.get('/api/admin/withdrawals', reviewLimit, async (req, res) => {
+  app.get('/api/admin/withdrawals', async (req, res) => {
     const query = pageQuery(req, ['status']);
     const { status } = req.query;
     if (!query || (status !== undefined && !['PENDING', 'PROCESSING', 'APPROVED', 'REJECTED', 'CANCELLED'].includes(status))) {
@@ -197,7 +212,7 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, demoEnabled = f
     res.json(await listWithdrawals(status ? { status } : {}, query.page, query.limit, null, true));
   });
 
-  app.get('/api/admin/transactions', reviewLimit, async (req, res) => {
+  app.get('/api/admin/transactions', async (req, res) => {
     const query = pageQuery(req, ['userId']);
     const { userId } = req.query;
     if (!query || (userId !== undefined && (typeof userId !== 'string' || !mongoose.isObjectIdOrHexString(userId)))) {
@@ -206,15 +221,15 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, demoEnabled = f
     res.json(await listTransactions(userId, query.page, query.limit));
   });
 
-  app.post('/api/admin/wallet/:userId/adjustments', reviewLimit, json, async (req, res) => {
+  app.post('/api/admin/wallet/:userId/adjustments', json, async (req, res) => {
     if (!mongoose.isObjectIdOrHexString(req.params.userId)) return errorResponse(res, 404, 'Wallet not found.');
-    const result = await adjustWallet(req.params.userId, req.body);
+    const result = await adjustWallet(req.params.userId, req.body, req.reviewerId);
     res.status(result.replayed ? 200 : 201).json(result);
   });
 
-  app.patch('/api/admin/withdrawals/:id', reviewLimit, json, async (req, res) => {
+  app.patch('/api/admin/withdrawals/:id', json, async (req, res) => {
     if (!mongoose.isObjectIdOrHexString(req.params.id)) return errorResponse(res, 404, 'Withdrawal not found.');
-    res.json({ withdrawal: await reviewWithdrawal(req.params.id, req.body) });
+    res.json({ withdrawal: await reviewWithdrawal(req.params.id, req.body, req.reviewerId) });
   });
 
   app.use((_req, res) => errorResponse(res, 404, 'Endpoint not found.'));

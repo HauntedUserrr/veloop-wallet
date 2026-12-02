@@ -1,11 +1,11 @@
 # Wallet API
 
-Local base URL is `http://127.0.0.1:4001/api`. Demo mode uses sample credits. The signed token determines whose wallet and ledger are returned.
+Local base URL is `http://127.0.0.1:4001/api`. Demo mode uses sample credits and simulates withdrawal outcomes. The API does not submit payouts to UPI or move money. The signed token determines whose wallet and ledger are returned.
 
 | Endpoint | Access | Request | Success |
 | --- | --- | --- | --- |
 | `GET /health` | Public | None | `200` with `status: "ready"` |
-| `POST /auth/demo` | Demo mode | No body | `201` with a two-hour bearer token and demo user |
+| `POST /auth/demo` | Demo mode | `Idempotency-Key` header with a private random UUID v4. No body. | `201` for a new wallet or `200` for the existing wallet, with a two-hour bearer token |
 | `GET /wallet` | Bearer token | No query parameters | `200` with `wallet.balances` and `updatedAt` |
 | `GET /wallet/transactions` | Bearer token | Optional `page` (1–500) and `limit` (1–50) | `200` with newest-first ledger `records`, `page`, `limit` and `hasMore` |
 | `GET /wallet/snapshot` | Bearer token | Optional `page` and `limit` for ledger history | `200` with wallet balances, a page of ledger entries with status, and recent withdrawals from one database snapshot |
@@ -22,9 +22,9 @@ Local base URL is `http://127.0.0.1:4001/api`. Demo mode uses sample credits. Th
 
 ## Review
 
-Start a demo with `POST /api/auth/demo`. Keep the returned token local and use it in `Authorization: Bearer <token>` for the wallet requests. `GET /api/wallet` should return 25,000 VEs, 5,000 SVEs, 100 gems, 500 tokens and 3 spins. `GET /api/wallet/transactions?page=1&limit=5` should return five opening entries. Each entry records the source, amount and balance before and after the credit.
+Start a demo with `POST /api/auth/demo`. Generate a random UUID v4 once per demo client. Keep it private and reuse it to reopen the same wallet. The key grants re-entry to that demo wallet. Keep the returned token local and use it in `Authorization: Bearer <token>` for the wallet requests. `GET /api/wallet` should return 25,000 VEs, 5,000 SVEs, 100 gems, 500 tokens and 3 spins. `GET /api/wallet/transactions?page=1&limit=5` should return five opening entries. Each entry records the source, amount and balance before and after the credit.
 
-Missing or invalid authentication returns `401`. Invalid pagination returns `422`. Demo sign-in returns `404` when disabled and `429` when its rate limit is exceeded.
+Missing or invalid authentication returns `401`. Invalid pagination returns `422`. Demo sign-in returns `404` when disabled, `422` for a missing or malformed key, and `429` for per-IP throttling or the shared UTC-day cap on new wallets. The default cap is 100 new wallets per day. Creation, quota consumption and opening credits commit together.
 
 ## Submit a payout
 
@@ -48,4 +48,4 @@ The server gets the debit and payout amounts from the catalog. Optional `quotedC
 | `422` | Invalid option, UPI ID, body, or request key |
 | `429` | Withdrawal rate limit exceeded |
 
-With a configured reviewer token, send `{"status":"REJECTED","reason":"Demo review"}` to refund the exact debit once. To approve, move the withdrawal to `PROCESSING` first. Review changes and reversals are committed with their audit records.
+Exchange a reviewer access code at `POST /api/admin/session` using `Authorization: Bearer <reviewer-code>`. Use the returned 20-minute session JWT on reviewer routes. For a simulated rejection, send `{"status":"REJECTED","reason":"Demo review"}` to refund the exact debit once. To approve, move the withdrawal to `PROCESSING` first. Review changes and reversals are committed with audit records containing the authenticated reviewer ID. See [security and operating limits](docs/REVIEW_EVIDENCE.md).

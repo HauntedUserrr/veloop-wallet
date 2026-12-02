@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { connectDatabase, Ledger, User, Wallet } from '../src/models.js';
+import { connectDatabase, DemoBudget, Ledger, User, Wallet } from '../src/models.js';
 
 const jwtSecret = randomBytes(32).toString('hex');
 const api = request(createApp({ jwtSecret, demoEnabled: true }));
@@ -24,7 +24,7 @@ after(async () => {
 });
 
 async function signIn() {
-  const { body } = await api.post('/api/auth/demo').expect(201);
+  const { body } = await api.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
   return body;
 }
 
@@ -74,16 +74,50 @@ test('a ledger write failure rolls back the demo user and wallet', async () => {
   const oldInsert = Ledger.insertMany;
   const usersBefore = await User.countDocuments();
   const walletsBefore = await Wallet.countDocuments();
+  const day = new Date().toISOString().slice(0, 10);
+  const { issued = 0 } = await DemoBudget.findById(day).lean() ?? {};
   Ledger.insertMany = async () => { throw new Error('Test ledger failure'); };
   try {
-    await api.post('/api/auth/demo').expect(500);
+    await api.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(500);
   } finally {
     Ledger.insertMany = oldInsert;
   }
   assert.equal(await User.countDocuments(), usersBefore);
   assert.equal(await Wallet.countDocuments(), walletsBefore);
+  assert.equal((await DemoBudget.findById(day)).issued, issued);
 });
 
 test('demo sign-in can be disabled', async () => {
   await request(createApp({ jwtSecret })).post('/api/auth/demo').expect(404);
+});
+
+test('reopens the same demo wallet under concurrent sign-ins without granting credits twice', async () => {
+  const key = randomUUID();
+  const signInFrom = (instance, id = key) => instance.post('/api/auth/demo').set('Idempotency-Key', id);
+  const otherInstance = request(createApp({ jwtSecret, demoEnabled: true }));
+  await api.post('/api/auth/demo').expect(422);
+  const results = await Promise.all([signInFrom(api), signInFrom(otherInstance)]);
+  assert.deepEqual(results.map(response => response.status).sort(), [200, 201]);
+  assert.equal(results[0].body.user.id, results[1].body.user.id);
+
+  const { user } = (await signInFrom(otherInstance, key.toUpperCase()).expect(200)).body;
+  assert.equal(user.id, results[0].body.user.id);
+  assert.equal(await Ledger.countDocuments({ userId: user.id }), 8);
+  assert.equal((await Wallet.findById(user.id)).balances.ves, 25000);
+});
+
+test('enforces one shared daily issuance budget across app instances and permits re-entry', async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  const { issued = 0 } = await DemoBudget.findById(day).lean() ?? {};
+  const clients = [0, 1].map(() => request(createApp({
+    jwtSecret, demoEnabled: true, demoDailyLimit: issued + 1,
+  })));
+  const keys = [randomUUID(), randomUUID()];
+  const attempts = await Promise.all(clients.map((instance, i) =>
+    instance.post('/api/auth/demo').set('Idempotency-Key', keys[i])));
+  assert.deepEqual(attempts.map(response => response.status).sort(), [201, 429]);
+  assert.equal(attempts.find(response => response.status === 429).body.code, 'DEMO_QUOTA_REACHED');
+  const winner = attempts.findIndex(response => response.status === 201);
+  await clients[1 - winner].post('/api/auth/demo').set('Idempotency-Key', keys[winner]).expect(200);
+  assert.equal((await DemoBudget.findById(day)).issued, issued + 1);
 });

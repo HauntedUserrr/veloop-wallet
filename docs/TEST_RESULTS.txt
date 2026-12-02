@@ -1,0 +1,42 @@
+
+> test
+> npm test -w backend
+
+
+> test
+> node --test
+
+✔ uses the database catalog for available options and preserves configured values on reseed (1188.6281ms)
+✔ creates the pending withdrawal, linked debit and new balance together (38.246ms)
+✔ deducts once for concurrent retries and rejects changed details under the same key (64.2618ms)
+✔ prevents overspending from separate concurrent withdrawals (39.4451ms)
+✔ rejects overridden prices, stale quotes, invalid destinations and missing keys (43.9743ms)
+✔ requires reviewer access and refunds a rejected withdrawal exactly once (54.1806ms)
+✔ approves a processing withdrawal without returning the debit (80.5437ms)
+✔ keeps withdrawal records and their destinations private (48.2356ms)
+API request failed Error undefined
+✔ rolls back the balance and ledger when saving the pending request fails (23.7586ms)
+✔ checks both quote values and recovers the original receipt by key (52.8158ms)
+✔ restricts adjustments to the reviewer and records a credit and debit once (68.4277ms)
+✔ returns CORS headers only for the configured frontend (45.3745ms)
+✔ reviewer sessions authorize dashboard reads and an atomic refund without exposing UPI data (284.2293ms)
+✔ requires a short-lived reviewer session, throttles failed logins and audits the configured reviewer ID (191.8552ms)
+✔ serializes duplicate approvals and competing terminal decisions and reconciles the ledger (267.4201ms)
+✔ rejects fractional, unsafe, and negative adjustments and reserves room for a pending refund (191.7044ms)
+✔ creates the wallet from its opening ledger entries (1143.133ms)
+✔ rejects wallet and ledger reads without a valid token (6.3373ms)
+✔ keeps each demo ledger scoped to its signed-in owner (41.8806ms)
+✔ paginates without duplicating entries and validates page limits (33.989ms)
+API request failed Error undefined
+✔ a ledger write failure rolls back the demo user and wallet (20.5306ms)
+✔ demo sign-in can be disabled (3.8403ms)
+✔ reopens the same demo wallet under concurrent sign-ins without granting credits twice (47.5731ms)
+✔ enforces one shared daily issuance budget across app instances and permits re-entry (43.6247ms)
+ℹ tests 24
+ℹ suites 0
+ℹ pass 24
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4307.3334

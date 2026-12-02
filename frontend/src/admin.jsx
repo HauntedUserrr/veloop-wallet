@@ -131,7 +131,7 @@ function Dashboard({ token, signOut }) {
   }
 
   return <>
-    <div className="page-head"><div><h1>Wallet administration</h1><p>Review payouts, inspect ledger entries, and adjust balances.</p></div>
+    <div className="page-head"><div><h1>Wallet administration</h1><p>Review simulated payouts, inspect ledger entries, and adjust demo balances.</p></div>
       <div className="row-actions">
         <button disabled={queue.loading || ledger.loading} onClick={() => setRevision(value => value + 1)}>Refresh</button>
         <button onClick={signOut}>Sign out</button>

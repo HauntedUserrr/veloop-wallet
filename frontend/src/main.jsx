@@ -13,7 +13,7 @@ const upiPattern = /^[a-z0-9][a-z0-9._-]{1,127}@[a-z0-9][a-z0-9.-]{1,63}$/;
 function SessionExpired({ onExit }) {
   return <section className="panel sign-in">
     <h1>Demo session expired</h1>
-    <p>Start a fresh demo wallet to continue.</p>
+    <p>Sign in again to reopen your demo wallet.</p>
     <button className="primary" onClick={onExit}>Return to demo sign-in</button>
   </section>;
 }
@@ -208,7 +208,13 @@ function App() {
     setBusy(true);
     setError('');
     try {
-      const user = await api('/auth/demo', null, { method: 'POST' });
+      const demoKeyName = 'veloop-rebuild-demo-key';
+      let demoKey = localStorage.getItem(demoKeyName);
+      if (!demoKey) {
+        demoKey = crypto.randomUUID();
+        localStorage.setItem(demoKeyName, demoKey);
+      }
+      const user = await api('/auth/demo', null, { method: 'POST', key: demoKey });
       sessionStorage.setItem(sessionKey, JSON.stringify(user));
       setSession(user);
     } catch (failure) { setError(failure.message); }

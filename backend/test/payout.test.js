@@ -28,7 +28,11 @@ after(async () => {
 });
 
 async function demo() {
-  return (await api.post('/api/auth/demo').expect(201)).body;
+  return (await api.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201)).body;
+}
+
+async function reviewerSession(instance = api, code = reviewerToken) {
+  return (await instance.post('/api/admin/session').auth(code, { type: 'bearer' }).expect(200)).body.token;
 }
 
 function submit(session, body = details, key = randomUUID()) {
@@ -115,7 +119,9 @@ test('requires reviewer access and refunds a rejected withdrawal exactly once', 
   const route = `/api/admin/withdrawals/${withdrawal.id}`;
   const decision = { status: 'REJECTED', reason: 'Demo review' };
   await api.patch(route).auth(session.token, { type: 'bearer' }).send(decision).expect(403);
-  const reject = () => api.patch(route).auth(reviewerToken, { type: 'bearer' }).send(decision).expect(200);
+  await api.patch(route).auth(reviewerToken, { type: 'bearer' }).send(decision).expect(403);
+  const token = await reviewerSession();
+  const reject = () => api.patch(route).auth(token, { type: 'bearer' }).send(decision).expect(200);
   const [first, second] = await Promise.all([reject(), reject()]);
   assert.equal(first.body.withdrawal.status, 'REJECTED');
   assert.equal(first.body.withdrawal.refundLedgerId, second.body.withdrawal.refundLedgerId);
@@ -127,8 +133,9 @@ test('requires reviewer access and refunds a rejected withdrawal exactly once', 
 test('approves a processing withdrawal without returning the debit', async () => {
   const session = await demo();
   const { body: { withdrawal } } = await submit(session).expect(201);
+  const token = await reviewerSession();
   const review = status => api.patch(`/api/admin/withdrawals/${withdrawal.id}`)
-    .auth(reviewerToken, { type: 'bearer' }).send({ status });
+    .auth(token, { type: 'bearer' }).send({ status });
   await review('APPROVED').expect(409);
   await review('PROCESSING').expect(200);
   const result = await review('APPROVED').expect(200);
@@ -168,7 +175,7 @@ test('rolls back the balance and ledger when saving the pending request fails', 
 test('checks both quote values and recovers the original receipt by key', async () => {
   const session = (await request(createApp({
     jwtSecret: payoutKey.toString('hex'), payoutKey, demoEnabled: true,
-  })).post('/api/auth/demo').expect(201)).body;
+  })).post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201)).body;
   const instance = request(createApp({ jwtSecret: payoutKey.toString('hex'), payoutKey }));
   const key = randomUUID();
   const send = quotedAmountPaise => instance.post('/api/withdrawals')
@@ -190,16 +197,17 @@ test('restricts adjustments to the reviewer and records a credit and debit once'
   const instance = request(createApp({
     jwtSecret: payoutKey.toString('hex'), payoutKey, reviewerToken, demoEnabled: true,
   }));
-  const session = (await instance.post('/api/auth/demo').expect(201)).body;
+  const session = (await instance.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201)).body;
   const adjust = token => instance.post('/api/admin/wallet/' + session.user.id + '/adjustments')
     .auth(token, { type: 'bearer' });
   const entry = { adjustmentId: 'test-adjustment-1', type: 'CREDIT', currency: 'ves', amount: 500, description: 'Test credit' };
   await adjust(session.token).send(entry).expect(403);
-  await adjust(reviewerToken).send(entry).expect(201);
-  await adjust(reviewerToken).send(entry).expect(200);
+  const token = await reviewerSession(instance);
+  await adjust(token).send(entry).expect(201);
+  await adjust(token).send(entry).expect(200);
   assert.equal(await balance(session), 25500);
-  await adjust(reviewerToken).send({ ...entry, amount: 1000 }).expect(409);
-  await adjust(reviewerToken).send({
+  await adjust(token).send({ ...entry, amount: 1000 }).expect(409);
+  await adjust(token).send({
     ...entry, adjustmentId: 'test-adjustment-2', type: 'DEBIT', description: 'Test debit',
   }).expect(201);
   assert.equal(await balance(session), 25000);
@@ -223,8 +231,8 @@ test('reviewer sessions authorize dashboard reads and an atomic refund without e
   const instance = request(createApp({
     jwtSecret: reviewerToken, payoutKey, reviewerToken, demoEnabled: true,
   }));
-  const { body: owner } = await instance.post('/api/auth/demo').expect(201);
-  const { body: other } = await instance.post('/api/auth/demo').expect(201);
+  const { body: owner } = await instance.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
+  const { body: other } = await instance.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
   const ownerAuth = route => route.auth(owner.token, { type: 'bearer' });
   const snapshot = () => ownerAuth(instance.get('/api/wallet/snapshot')).expect(200);
 
@@ -268,4 +276,87 @@ test('reviewer sessions authorize dashboard reads and an atomic refund without e
   assert.equal(monitor.records.find(entry => entry.source === 'WITHDRAWAL_REVERSAL').status, 'POSTED');
   const { body: history } = await ownerAuth(instance.get('/api/wallet/transactions')).expect(200);
   assert.equal(history.records.find(entry => entry._id === withdrawal.ledgerId).status, 'REJECTED');
+});
+
+test('requires a short-lived reviewer session, throttles failed logins and audits the configured reviewer ID', async () => {
+  const jwtSecret = randomBytes(32).toString('hex');
+  const instance = request(createApp({
+    jwtSecret, payoutKey, demoEnabled: true,
+    reviewerCredentials: { qa_reviewer: reviewerToken },
+  }));
+  const { body: owner } = await instance.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
+  const token = await reviewerSession(instance);
+  const { body: { withdrawal } } = await instance.post('/api/withdrawals').auth(owner.token, { type: 'bearer' })
+    .set('Idempotency-Key', randomUUID()).send(details).expect(201);
+  const review = credential => instance.patch('/api/admin/withdrawals/' + withdrawal.id)
+    .auth(credential, { type: 'bearer' }).send({ status: 'PROCESSING' });
+  await review(reviewerToken).expect(403);
+  await review(token).expect(200);
+  assert.equal((await WithdrawalEvent.findOne({ withdrawalId: withdrawal.id, to: 'PROCESSING' })).actor, 'qa_reviewer');
+  const { body: { entry } } = await instance.post('/api/admin/wallet/' + owner.user.id + '/adjustments')
+    .auth(token, { type: 'bearer' }).send({
+      adjustmentId: randomUUID(), currency: 'ves', type: 'CREDIT', amount: 1, description: 'Test credit',
+    }).expect(201);
+  assert.equal(entry.actor, 'qa_reviewer');
+  const session = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
+  assert.equal(session.exp - session.iat, 1200);
+  const rotated = request(createApp({
+    jwtSecret, payoutKey, reviewerCredentials: { qa_reviewer: randomBytes(32).toString('hex') },
+  }));
+  await rotated.get('/api/admin/withdrawals').auth(token, { type: 'bearer' }).expect(403);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await instance.post('/api/admin/session').auth('invalid', { type: 'bearer' }).expect(403);
+  }
+  await instance.post('/api/admin/session').auth(reviewerToken, { type: 'bearer' }).expect(429);
+});
+
+test('serializes duplicate approvals and competing terminal decisions and reconciles the ledger', async () => {
+  const instance = request(createApp({
+    jwtSecret: randomBytes(32).toString('hex'), payoutKey, reviewerToken, demoEnabled: true,
+  }));
+  const token = await reviewerSession(instance);
+  for (const competingStatus of ['APPROVED', 'REJECTED']) {
+    const { body: owner } = await instance.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
+    const { body: { withdrawal } } = await instance.post('/api/withdrawals').auth(owner.token, { type: 'bearer' })
+      .set('Idempotency-Key', randomUUID()).send(details).expect(201);
+    const review = (status, reason) => instance.patch('/api/admin/withdrawals/' + withdrawal.id)
+      .auth(token, { type: 'bearer' }).send({ status, ...(reason && { reason }) });
+    await review('PROCESSING').expect(200);
+    const results = await Promise.all([review('APPROVED'), review(competingStatus,
+      competingStatus === 'REJECTED' ? 'Concurrent decision' : undefined)]);
+    assert.deepEqual(results.map(response => response.status).sort(),
+      competingStatus === 'APPROVED' ? [200, 200] : [200, 409]);
+    const persisted = await Withdrawal.findById(withdrawal.id).lean();
+    const events = await WithdrawalEvent.find({ withdrawalId: withdrawal.id, from: 'PROCESSING' }).lean();
+    assert.deepEqual(events.map(event => event.to), [persisted.status]);
+
+    const entries = await Ledger.find({ userId: owner.user.id, currency: 'ves' }).lean();
+    const refunds = entries.filter(entry => entry.source === 'WITHDRAWAL_REVERSAL');
+    assert.equal(refunds.length, persisted.status === 'REJECTED' ? 1 : 0);
+    assert.equal(entries.reduce((net, entry) => net + (entry.type === 'DEBIT' ? -entry.amount : entry.amount), 0),
+      await balance(owner));
+    assert.equal(await balance(owner), persisted.status === 'REJECTED' ? 25000 : 5500);
+  }
+});
+
+test('rejects fractional, unsafe, and negative adjustments and reserves room for a pending refund', async () => {
+  const instance = request(createApp({
+    jwtSecret: randomBytes(32).toString('hex'), payoutKey, reviewerToken, demoEnabled: true,
+  }));
+  const token = await reviewerSession(instance);
+  const { body: owner } = await instance.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
+  const adjust = (amount, type = 'CREDIT') => instance.post('/api/admin/wallet/' + owner.user.id + '/adjustments')
+    .auth(token, { type: 'bearer' }).send({
+      adjustmentId: randomUUID(), currency: 'ves', type, amount, description: 'Amount boundary test',
+    });
+  for (const value of [0.1, -1, Number.MAX_SAFE_INTEGER + 1]) await adjust(value).expect(422);
+  await adjust(25001, 'DEBIT').expect(409);
+  const { body: { withdrawal } } = await instance.post('/api/withdrawals').auth(owner.token, { type: 'bearer' })
+    .set('Idempotency-Key', randomUUID()).send(details).expect(201);
+  await adjust(Number.MAX_SAFE_INTEGER - 24999).expect(409);
+  await adjust(Number.MAX_SAFE_INTEGER - 25000).expect(201);
+  await instance.patch('/api/admin/withdrawals/' + withdrawal.id).auth(token, { type: 'bearer' })
+    .send({ status: 'REJECTED', reason: 'Check the reserved refund headroom' }).expect(200);
+  assert.equal(await balance(owner), Number.MAX_SAFE_INTEGER);
+  await adjust(1).expect(409);
 });

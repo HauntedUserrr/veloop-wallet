@@ -133,7 +133,7 @@ const reviewTransitions = {
   PROCESSING: ['APPROVED', 'REJECTED', 'CANCELLED'],
 };
 
-export async function reviewWithdrawal(id, body) {
+export async function reviewWithdrawal(id, body, actor) {
   const { status, reason } = body ?? {};
   const refund = status === 'REJECTED' || status === 'CANCELLED';
   if (!body || typeof body !== 'object' || Array.isArray(body)
@@ -171,7 +171,7 @@ export async function reviewWithdrawal(id, body) {
     withdrawal.status = status;
     await withdrawal.save({ session });
     await WithdrawalEvent.create([{
-      withdrawalId: id, actor: 'review-service', from, to: status,
+      withdrawalId: id, actor, from, to: status,
       reason: withdrawal.rejectionReason,
     }], { session });
     return withdrawalView(withdrawal);
