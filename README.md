@@ -1,51 +1,26 @@
-# VELoop Rewards Wallet & Payout
+# VELoop Rewards wallet
 
-Start a demo wallet, inspect its ledger, and submit a simulated UPI withdrawal. Each demo session starts with 25,000 VEs.
+This review demo models a rewards wallet and simulated UPI decisions. VEs are sample credits. Approval changes the demo record and does not move money.
 
-## Stack
-
-React and CSS with Vite, Node.js and Express, MongoDB with Mongoose, and JWT authentication.
+The wallet API uses Node.js, Express and MongoDB. Demo sign-in creates a wallet with 25,000 VEs and records the opening credits in its ledger. A withdrawal uses the database catalog and commits the debit, ledger entry and pending request in one transaction.
 
 ## Run locally
 
-Use Node.js 22.12+ and npm. If you are starting from GitHub, copy the repository’s HTTPS URL from **Code**, run `git clone <repository-url>`, and open the clone. For an existing checkout, start at its root.
+1. Install dependencies with `npm ci` on Node.js 22.12 or later.
+2. Copy `.env.example` to `.env`. Run `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` once per secret and set separate values for `JWT_SECRET` and `PAYOUT_ENCRYPTION_KEY`. Set `REVIEWER_CREDENTIALS` to a JSON object mapping reviewer IDs to distinct random codes. For a single-reviewer local demo, `REVIEWER_TOKEN` is supported when named credentials are absent.
+3. Run `npm run mongo:local` in one terminal and `npm run dev` in another. The local database uses port 27018 and the API uses port 4001.
 
-1. From the repository root, run `npm ci`.
-2. Copy `.env.example` to `.env`. Run the two commands below and put their outputs in `JWT_SECRET` and `PAYOUT_ENCRYPTION_KEY`, in that order.
+4. Run `npm run dev:frontend` in a third terminal and open [the wallet](http://localhost:5173/wallet). Select **Start demo**, then **Withdraw**, and choose the ₹100 tier.
+5. Open [the reviewer dashboard](http://localhost:5173/admin) in a separate tab and sign in with your assigned reviewer code. Choose **Start processing** and **Approve withdrawal** for approval, or **Reject** and enter a reason to refund the wallet.
 
-   ```sh
-   node -e "console.log(require('node:crypto').randomBytes(48).toString('hex'))"
-   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
-   ```
+For API review, follow the [API walkthrough](API_DOCUMENTATION.md) or import the [Postman collection](VELOOP.postman_collection.json). A ₹100 sample UPI withdrawal deducts 19,500 VEs, leaves 5,500 VEs, and appears as pending. Repeating the request with the same key returns the original withdrawal.
 
-3. Run `npm run mongo:local` in a separate terminal. It downloads MongoDB 8.0.12 on first run and stores data in `.mongo/`. For an existing development database, set `MONGO_URI` to your MongoDB replica set or sharded cluster.
-4. Run `npm run seed` to create the payout options. For administrator access, set `ADMIN_EMAIL` and an `ADMIN_PASSWORD` of at least 16 characters before seeding.
-5. Run `npm run dev`. Vite serves the app on port 5173 and proxies API calls to port 4000. [Open the wallet](http://localhost:5173)
+Run `npm test` against an isolated MongoDB replica set. The 24 integration tests cover concurrent withdrawals and review decisions, duplicate keys, refund and amount boundaries, reviewer sessions, demo issuance budgets, and rolled-back writes. See the [review evidence](docs/REVIEW_EVIDENCE.md) for the original 19-case run and the expanded run. Run `npm run build` to build the React demo.
 
-## Demo and verification
+The catalog starts with the assignment’s sample UPI tiers. Use sample destinations such as `review@sample`. Approval and rejection are simulated.
 
-- Test sign-in, a withdrawal, and administrator decisions. [Demo walkthrough](docs/DEMONSTRATION.md)
-- Inspect the endpoints or run their Postman requests. [API reference](API_DOCUMENTATION.md) · [Postman collection](docs/VELoop-Wallet.postman_collection.json)
-- Review the schemas, accounting, and security controls. [Architecture](docs/ARCHITECTURE.md)
-- Run `npm test` against an isolated MongoDB replica set and `npm run build` to build the frontend. [Test results](docs/TEST_RESULTS.md)
+## Host the API
 
-The demo uses the UPI tiers in the assignment. PayPal and gift-card methods require confirmed prices and destination fields before activation. [Payout configuration](API_DOCUMENTATION.md#configure-payouts)
+Use a separate MongoDB Atlas database. On Render, use `npm ci --omit=dev` as the build command and `npm start` as the start command. Set `HOST=0.0.0.0`, the Atlas connection string, separate secret keys, and `DEMO_ENABLED=true` in the service environment. Use `/api/health` as its health check. Store `REVIEWER_CREDENTIALS` in the backend secret store and deliver each code privately to its assigned reviewer. The dashboard exchanges the code for a 20-minute token held in memory. Set `DEMO_DAILY_WALLET_LIMIT` to bound new wallets per day. Configure `TRUST_PROXY_HOPS` for the service’s verified proxy path.
 
-## Sandbox access and maintenance
-
-- For restricted evaluator sign-in, set a private `EVALUATOR_ACCESS_CODE` of at least 24 characters and share it with evaluators. The evaluator pool can be used when `DEMO_ENABLED=false`.
-- To rotate an administrator password, supply `ADMIN_EMAIL` and `ADMIN_NEW_PASSWORD` through the environment and run `npm run admin:rotate-password`. Rotation revokes that account’s sessions.
-- Preview old demo accounts with `npm run demo:cleanup -- --days 7 --limit 250`. Add `--apply` to delete the batch from the sandbox database.
-
-## Hosting
-
-- Use a separate MongoDB Atlas database with TLS and an application-specific database user.
-- From the repository root on Render or Railway, install with `npm ci --omit=dev --workspace backend` and start with `npm start`. Set the database URI and secrets from `.env.example`, `API_HOST=0.0.0.0`, the frontend HTTPS origin in `CLIENT_ORIGINS`, and the appropriate `TRUST_PROXY_HOPS` for the host. Choose public or evaluator demo access, run `npm run seed`, and use `/api/health` for health checks.
-- Build the `frontend` workspace with `npm run build` and publish its `dist` directory on Vercel or Netlify. Set `VITE_API_URL` to the API origin without `/api`. Check that a direct visit to `/payout` works.
-
-## Scaling from 1,000 to 1,000,000 users
-
-- Partition by wallet owner as load grows. Choose shard keys and compound indexes that preserve per-user uniqueness. Keep conditional balance changes and ledger entries in the same transaction. Use cursor pagination for long histories.
-- Write an outbox event in the withdrawal transaction and process it through a durable payout queue. Carry the idempotency key to the provider. Bound retries and reconcile provider outcomes before settling uncertain requests.
-- Cache the payout catalog, apply rate limits at a shared gateway, and use risk checks to route unusual withdrawals to review. Encrypt destinations with managed, versioned keys.
-- Reconcile wallet balances against ledger totals. Monitor transaction conflicts, queue age, and payout discrepancies. Keep audit records and test recovery from backups.
+On Vercel, use the Vite preset and set `VITE_API_URL` to the Render service origin. With the repository root as the Vercel root directory, the root `vercel.json` declares `frontend/dist` as the build output. Set `CLIENT_ORIGIN` on Render to the exact frontend origin.

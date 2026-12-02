@@ -3,23 +3,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/server.js",
-    "start": "node src/server.js",
-    "seed": "node src/seed.js",
-    "mongo:local": "node scripts/mongo-local.js",
-    "admin:rotate-password": "node src/rotate-admin-password.js",
-    "demo:cleanup": "node src/cleanup-demo-users.js",
-    "test": "node --test --test-concurrency=1"
+    "dev": "node --watch --env-file-if-exists=../.env src/server.js",
+    "start": "node --env-file-if-exists=../.env src/server.js",
+    "mongo:local": "node src/local-mongo.js",
+    "test": "node --test"
   },
   "dependencies": {
-    "cors": "^2.8.6",
-    "dotenv": "^17.3.1",
     "express": "^5.2.1",
     "express-rate-limit": "^8.2.1",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
-    "mongoose": "^9.4.0",
-    "zod": "^4.3.6"
+    "mongoose": "^9.4.0"
   },
   "devDependencies": {
     "mongodb-memory-server": "^11.0.1",

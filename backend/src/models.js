@@ -1,125 +1,98 @@
 import mongoose from 'mongoose';
 
-const { ObjectId, Mixed } = mongoose.Schema.Types;
-const schema = (fields, options) => new mongoose.Schema(fields, { timestamps: true, ...options });
-const positiveInteger = { type: Number, required: true, min: 1, validate: Number.isSafeInteger };
 export const currencies = ['ves', 'sves', 'gems', 'tokens', 'spins'];
-export const statuses = ['PENDING', 'PROCESSING', 'APPROVED', 'REJECTED', 'CANCELLED'];
-export const accountStatuses = ['ACTIVE', 'REVIEW', 'SUSPENDED'];
-export const creditSources = ['REWARD', 'BONUS', 'REFERRAL', 'DAILY_REWARD', 'AD_REWARD', 'GAME_REWARD', 'ADMIN_CREDIT', 'CORRECTION'];
-export const debitSources = ['ADMIN_DEBIT', 'CORRECTION'];
+const { ObjectId } = mongoose.Schema.Types;
 
-const user = schema({
-  email: { type: String, unique: true, required: true },
+const user = new mongoose.Schema({
   name: { type: String, required: true },
-  passwordHash: { type: String, select: false },
-  role: { type: String, enum: ['USER', 'ADMIN'], default: 'USER' },
-  status: { type: String, enum: accountStatuses, default: 'ACTIVE' },
-  verified: { type: Boolean, default: false },
-  region: { type: String, default: 'IN' },
   demo: { type: Boolean, default: false },
-  demoAccess: { type: String, enum: ['public', 'evaluator'] },
-  sessionVersion: { type: Number, default: 0, select: false },
-});
-user.index({ demo: 1, role: 1, createdAt: 1, _id: 1 });
-user.index({ demo: 1, demoAccess: 1 });
+  demoKeyHash: { type: String, select: false },
+}, { timestamps: true });
 
-const wallet = schema({
-  _id: ObjectId,
-  balances: Object.fromEntries(currencies.map(currency => [
-    currency, { type: Number, min: 0, default: 0, validate: Number.isSafeInteger },
-  ])),
-});
+user.index({ demoKeyHash: 1 }, { unique: true, partialFilterExpression: { demoKeyHash: { $type: 'string' } } });
 
-const ledger = schema({
-  userId: { type: ObjectId, required: true },
+const demoBudget = new mongoose.Schema({
+  _id: String,
+  issued: { type: Number, required: true },
+}, { versionKey: false });
+
+const wallet = new mongoose.Schema({
+  _id: { type: ObjectId, ref: 'User' },
+  balances: Object.fromEntries(currencies.map(currency => [currency, {
+    type: Number, required: true, min: 0, validate: Number.isSafeInteger,
+  }])),
+}, { timestamps: true });
+
+const entry = new mongoose.Schema({
+  userId: { type: ObjectId, ref: 'User', required: true },
+  withdrawalId: { type: ObjectId, ref: 'Withdrawal' },
+  adjustmentId: String,
+  actor: String,
   currency: { type: String, enum: currencies, required: true },
   type: { type: String, enum: ['CREDIT', 'DEBIT'], required: true },
-  amount: positiveInteger,
-  balanceBefore: { type: Number, required: true },
-  balanceAfter: { type: Number, required: true },
+  amount: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
+  balanceBefore: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
+  balanceAfter: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
   source: { type: String, required: true },
-  referenceId: { type: String, required: true },
-  status: { type: String, default: 'POSTED' },
   description: { type: String, required: true },
 }, { timestamps: { createdAt: true, updatedAt: false } });
-ledger.index({ userId: 1, createdAt: -1, _id: -1 });
-ledger.index({ userId: 1, source: 1, referenceId: 1, currency: 1, type: 1 }, { unique: true });
-ledger.index({ referenceId: 1 });
+entry.index({ userId: 1, createdAt: -1, _id: -1 });
+entry.index({ createdAt: -1, _id: -1 });
+entry.index({ userId: 1, adjustmentId: 1 }, { unique: true, partialFilterExpression: { adjustmentId: { $type: 'string' } } });
 
-const method = schema({
+const positiveInteger = { type: Number, required: true, min: 1, validate: Number.isSafeInteger };
+
+const payoutOption = new mongoose.Schema({
   _id: String,
-  name: { type: String, required: true },
-  active: { type: Boolean, default: false },
-  detailType: { type: String, enum: ['UPI_ID', 'EMAIL'], required: true },
-  detailLabel: { type: String, required: true },
-  regions: [String],
-  order: Number,
-});
-const option = schema({
-  _id: String,
-  method: { type: String, required: true },
+  method: { type: String, enum: ['upi'], required: true },
   currency: { type: String, enum: currencies, required: true },
-  requiredAmount: positiveInteger,
-  payoutMinor: positiveInteger,
-  payoutCurrency: { type: String, enum: ['INR'], default: 'INR' },
-  active: { type: Boolean, default: false },
+  cost: positiveInteger,
+  amountPaise: { ...positiveInteger, min: 1000 },
+  active: { type: Boolean, default: true },
 });
-option.index({ method: 1, active: 1, payoutMinor: 1 });
 
-const withdrawal = schema({
-  userId: { type: ObjectId, required: true },
-  method: { type: String, required: true },
-  methodName: { type: String, required: true },
+const withdrawal = new mongoose.Schema({
+  userId: { type: ObjectId, ref: 'User', required: true },
   optionId: { type: String, required: true },
+  method: { type: String, enum: ['upi'], required: true },
   currency: { type: String, enum: currencies, required: true },
-  currencyAmount: positiveInteger,
-  payoutMinor: positiveInteger,
-  payoutCurrency: { type: String, required: true },
-  payoutDetails: { type: String, required: true, select: false },
-  idempotencyKey: { type: String, required: true, select: false },
-  requestHash: { type: String, required: true, select: false },
-  status: { type: String, enum: statuses, default: 'PENDING' },
-  transactionId: { type: ObjectId, required: true },
-  refundTransactionId: ObjectId,
+  cost: positiveInteger,
+  amountPaise: positiveInteger,
+  status: { type: String, enum: ['PENDING', 'PROCESSING', 'APPROVED', 'REJECTED', 'CANCELLED'], required: true },
+  ledgerId: { type: ObjectId, ref: 'WalletTransaction', required: true },
+  refundLedgerId: { type: ObjectId, ref: 'WalletTransaction' },
   rejectionReason: String,
-  reviewNote: { type: String, select: false },
-  processedAt: Date,
-}, { timestamps: { createdAt: 'requestedAt', updatedAt: true } });
+  idempotencyKey: { type: String, required: true, select: false },
+  requestFingerprint: { type: String, required: true, select: false },
+  encryptedDestination: { type: String, required: true, select: false },
+}, { timestamps: true });
 withdrawal.index({ userId: 1, idempotencyKey: 1 }, { unique: true });
-withdrawal.index({ userId: 1, requestedAt: -1, _id: -1 });
-withdrawal.index({ userId: 1, currency: 1, status: 1 });
-withdrawal.index({ status: 1, requestedAt: -1, _id: -1 });
-withdrawal.index({ requestedAt: -1, _id: -1 });
+withdrawal.index({ userId: 1, createdAt: -1, _id: -1 });
+withdrawal.index({ createdAt: -1, _id: -1 });
+withdrawal.index({ status: 1, createdAt: -1, _id: -1 });
 
-const audit = schema({
-  actorId: { type: ObjectId, required: true },
-  targetUserId: ObjectId,
-  action: { type: String, required: true },
-  targetType: { type: String, required: true },
-  referenceId: { type: String, required: true },
-  metadata: Mixed,
+const withdrawalEvent = new mongoose.Schema({
+  withdrawalId: { type: ObjectId, ref: 'Withdrawal', required: true },
+  actor: { type: String, required: true },
+  from: String,
+  to: { type: String, required: true },
+  reason: String,
 }, { timestamps: { createdAt: true, updatedAt: false } });
-audit.index({ targetUserId: 1, createdAt: -1 });
-audit.index({ referenceId: 1, createdAt: -1 });
-
-const requestBudget = new mongoose.Schema({
-  _id: String,
-  hits: Number,
-  expiresAt: { type: Date, expires: 0 },
-});
+withdrawalEvent.index({ withdrawalId: 1, createdAt: 1 });
 
 export const User = mongoose.model('User', user);
+export const DemoBudget = mongoose.model('DemoBudget', demoBudget);
 export const Wallet = mongoose.model('Wallet', wallet);
-export const Ledger = mongoose.model('WalletTransaction', ledger);
-export const PayoutMethod = mongoose.model('PayoutMethod', method);
-export const PayoutOption = mongoose.model('PayoutOption', option);
+export const Ledger = mongoose.model('WalletTransaction', entry);
+export const PayoutOption = mongoose.model('PayoutOption', payoutOption);
 export const Withdrawal = mongoose.model('Withdrawal', withdrawal);
-export const AuditLog = mongoose.model('AuditLog', audit);
-export const RequestBudget = mongoose.model('RequestBudget', requestBudget);
+export const WithdrawalEvent = mongoose.model('WithdrawalEvent', withdrawalEvent);
 
-export async function initializeModels() {
-  await Promise.all(
-    [User, Wallet, Ledger, PayoutMethod, PayoutOption, Withdrawal, AuditLog, RequestBudget].map(model => model.init()),
-  );
+export async function connectDatabase(uri) {
+  await mongoose.connect(uri, { serverSelectionTimeoutMS: 8000 });
+  const topology = await mongoose.connection.db.admin().command({ hello: 1 });
+  if (!topology.setName && topology.msg !== 'isdbgrid') {
+    throw new Error('Use a MongoDB replica set or sharded cluster for wallet transactions.');
+  }
+  await Promise.all([User, DemoBudget, Wallet, Ledger, PayoutOption, Withdrawal, WithdrawalEvent].map(model => model.init()));
 }

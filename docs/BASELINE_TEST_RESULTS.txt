@@ -1,0 +1,35 @@
+> test
+> npm test -w backend
+
+> test
+> node --test
+
+✔ uses the database catalog for available options and preserves configured values on reseed (1779.4661ms)
+✔ creates the pending withdrawal, linked debit and new balance together (78.1811ms)
+✔ deducts once for concurrent retries and rejects changed details under the same key (109.9488ms)
+✔ prevents overspending from separate concurrent withdrawals (130.194ms)
+✔ rejects overridden prices, stale quotes, invalid destinations and missing keys (63.8051ms)
+✔ requires reviewer access and refunds a rejected withdrawal exactly once (117.198ms)
+✔ approves a processing withdrawal without returning the debit (114.4843ms)
+✔ keeps withdrawal records and their destinations private (117.7655ms)
+API request failed Error undefined
+✔ rolls back the balance and ledger when saving the pending request fails (58.5663ms)
+✔ checks both quote values and recovers the original receipt by key (119.5388ms)
+✔ restricts adjustments to the reviewer and records a credit and debit once (106.718ms)
+✔ returns CORS headers only for the configured frontend (28.1381ms)
+✔ reviewer sessions authorize dashboard reads and an atomic refund without exposing UPI data (277.6104ms)
+✔ creates the wallet from its opening ledger entries (1661.7487ms)
+✔ rejects wallet and ledger reads without a valid token (15.7352ms)
+✔ keeps each demo ledger scoped to its signed-in owner (75.8824ms)
+✔ paginates without duplicating entries and validates page limits (75.3986ms)
+API request failed Error undefined
+✔ a ledger write failure rolls back the demo user and wallet (38.8254ms)
+✔ demo sign-in can be disabled (10.3075ms)
+ℹ tests 19
+ℹ suites 0
+ℹ pass 19
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 10385.0915

@@ -1,18 +1,20 @@
 {
-  "name": "veloop-wallet-demo",
+  "name": "veloop-wallet",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.12" },
-  "workspaces": ["backend", "frontend"],
-  "scripts": {
-    "dev": "concurrently -k -n api,web \"npm run dev -w backend\" \"npm run dev -w frontend\"",
-    "build": "npm run build -w frontend",
-    "start": "npm start -w backend",
-    "seed": "npm run seed -w backend",
-    "test": "npm test -w backend",
-    "mongo:local": "npm run mongo:local -w backend",
-    "admin:rotate-password": "npm run admin:rotate-password -w backend",
-    "demo:cleanup": "npm run demo:cleanup -w backend --"
+  "engines": {
+    "node": ">=22.12"
   },
-  "devDependencies": { "concurrently": "^9.2.1" }
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w backend",
+    "start": "npm start -w backend",
+    "mongo:local": "npm run mongo:local -w backend",
+    "test": "npm test -w backend",
+    "dev:frontend": "npm run dev -w frontend",
+    "build": "npm run build -w frontend"
+  }
 }
