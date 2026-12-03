@@ -6,7 +6,7 @@ const states = ['PENDING', 'PROCESSING', 'APPROVED', 'REJECTED', 'CANCELLED'];
 const labels = { PROCESSING: 'Start processing', APPROVED: 'Approve withdrawal', REJECTED: 'Reject and refund' };
 
 export function Admin() {
-  const [token, setToken] = useState('');
+  const [session, setSession] = useState(null);
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -22,12 +22,13 @@ export function Admin() {
     setFailure('');
     try {
       const session = await api('/admin/session', key, { method: 'POST' });
-      setToken(session.token);
+      setSession(session);
     } catch (error) { setFailure(error.message); }
     finally { lock.current = false; setBusy(false); }
   }
 
-  if (token) return <Dashboard token={token} signOut={() => setToken('')} />;
+  if (session) return <Dashboard token={session.token} permissions={session.permissions ?? ['read', 'review', 'adjust']}
+    signOut={() => setSession(null)} />;
   return <section className="panel sign-in">
     <h1>Reviewer sign-in</h1>
     <p>Enter the reviewer access code to open the withdrawal queue and wallet ledger.</p>
@@ -39,7 +40,8 @@ export function Admin() {
   </section>;
 }
 
-function Dashboard({ token, signOut }) {
+function Dashboard({ token, permissions, signOut }) {
+  const [audit, setAudit] = useState(null);
   const [filter, setFilter] = useState('PENDING');
   const [page, setPage] = useState(1);
   const [ledgerPage, setLedgerPage] = useState(1);
@@ -54,6 +56,7 @@ function Dashboard({ token, signOut }) {
   const ledgerHeading = useRef(null);
   const queue = useResource('/admin/withdrawals?page=' + page + '&limit=8' + (filter ? '&status=' + filter : ''), token, revision, true);
   const ledger = useResource('/admin/transactions?page=' + ledgerPage + '&limit=8' + (walletFilter ? '&userId=' + encodeURIComponent(walletFilter) : ''), token, revision, true);
+  const events = useResource(audit && ('/admin/withdrawals/' + audit.id + '/events?page=' + audit.page), token, revision);
   const expired = queue.error?.status === 403 || ledger.error?.status === 403 || message?.status === 403;
 
   async function mutate(action, onSuccess) {
@@ -154,13 +157,14 @@ function Dashboard({ token, signOut }) {
               <small>Request <code>{item.id}</code></small><small>Wallet <code>{item.userId}</code></small>
               {item.rejectionReason && <small>{item.rejectionReason}</small>}</div>
             <div className="row-actions"><Status value={item.status} />
-              {['PENDING', 'PROCESSING'].includes(item.status) && <>
+              {permissions.includes('review') && ['PENDING', 'PROCESSING'].includes(item.status) && <>
                 <button className="primary" disabled={busy} onClick={() => setReview({ id: item.id, status: item.status === 'PENDING' ? 'PROCESSING' : 'APPROVED' })}>
                   {labels[item.status === 'PENDING' ? 'PROCESSING' : 'APPROVED']}
                 </button>
                 <button disabled={busy} onClick={() => setReview({ id: item.id, status: 'REJECTED' })}>Reject</button>
               </>}
               <button disabled={busy} onClick={() => viewWallet(item.userId)}>View wallet ledger</button>
+              {permissions.includes('audit') && <button onClick={() => setAudit({ id: item.id, page: 1 })}>View audit trail</button>}
             </div>
             {review?.id === item.id && <form key={review.status} className="confirmation" onSubmit={submitReview}>
               <h3>{labels[review.status]}</h3>
@@ -187,7 +191,17 @@ function Dashboard({ token, signOut }) {
         {ledger.loading && <Notice>Loading transactions…</Notice>}
         {ledger.data && <><Ledger admin records={ledger.data.records} /><Pagination data={ledger.data} setPage={setLedgerPage} busy={ledger.loading} /></>}
       </section>
-      <section className="panel">
+      {audit && <section className="panel" aria-busy={events.loading}>
+        <div className="section-head"><h2>Withdrawal audit trail</h2><button onClick={() => setAudit(null)}>Close</button></div>
+        <p>Request <code>{audit.id}</code></p>
+        {events.error && <Notice error>{events.error.message}</Notice>}
+        {events.loading && <Notice>Loading audit events…</Notice>}
+        {events.data && <><ol>{events.data.records.map(event => <li key={event._id}>
+          {event.from ? event.from + ' → ' : ''}{event.to} · {event.actor} · {formatDate(event.createdAt)}
+          {event.reason && <p>{event.reason}</p>}
+        </li>)}</ol><Pagination data={events.data} busy={events.loading} setPage={page => setAudit({ ...audit, page })} /></>}
+      </section>}
+      {permissions.includes('adjust') && <section className="panel">
         <h2>Wallet adjustment</h2>
         <form onSubmit={submitAdjustment}>
           <fieldset disabled={busy}>
@@ -201,7 +215,7 @@ function Dashboard({ token, signOut }) {
             <button className="primary">{busy ? 'Saving…' : 'Save adjustment'}</button>
           </fieldset>
         </form>
-      </section>
+      </section>}
     </>}
   </>;
 }

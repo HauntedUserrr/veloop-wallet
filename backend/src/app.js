@@ -4,8 +4,9 @@ import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
-import { User, Wallet, Withdrawal } from './models.js';
+import { currencies, User, Wallet, Withdrawal, WithdrawalEvent } from './models.js';
 import { PayoutError, payoutOptions, reviewWithdrawal, submitWithdrawal, withdrawalView } from './payout.js';
+import { reviewerAccount } from './reviewer.js';
 import { adjustWallet } from './adjustment.js';
 import { createDemoWallet, listTransactions, listWithdrawals, walletSnapshot } from './wallet.js';
 
@@ -33,6 +34,19 @@ function pageQuery(req, extra = []) {
   const limit = readInteger(req.query.limit, 20, 50);
   if (!page || !limit || Object.keys(req.query).some(key => !['page', 'limit', ...extra].includes(key))) return null;
   return { page, limit };
+}
+
+function historyQuery(req) {
+  const page = pageQuery(req, ['after', 'currency']);
+  const { after, currency } = req.query;
+  if (!page || (currency !== undefined && !currencies.includes(currency)) ||
+      (after !== undefined && (req.query.page !== undefined || !mongoose.isObjectIdOrHexString(after)))) return null;
+  return { ...page, after, currency };
+}
+
+function requirePermission(permission) {
+  return (req, res, next) => req.reviewerPermissions.includes(permission)
+    ? next() : errorResponse(res, 403, 'This reviewer role cannot perform that action.');
 }
 
 export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredentials,
@@ -84,11 +98,13 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
     const token = bearer(req);
     let userId;
     try {
-      userId = jwt.verify(token, jwtSecret, { algorithms: ['HS256'], issuer, audience }).sub;
+      const claims = jwt.verify(token, jwtSecret, { algorithms: ['HS256'], issuer, audience, maxAge: '2h' });
+      if (!Number.isSafeInteger(claims.exp)) return errorResponse(res, 401, 'Sign in to continue.');
+      userId = claims.sub;
     } catch {
       return errorResponse(res, 401, 'Sign in to continue.');
     }
-    if (!mongoose.isObjectIdOrHexString(userId) || !await User.exists({ _id: userId })) {
+    if (!demoEnabled || !mongoose.isObjectIdOrHexString(userId) || !await User.exists({ _id: userId, demo: true })) {
       return errorResponse(res, 401, 'Sign in to continue.');
     }
     req.userId = userId;
@@ -103,18 +119,15 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
   });
 
   app.get('/api/wallet/transactions', async (req, res) => {
-    const page = readInteger(req.query.page, 1, 500);
-    const limit = readInteger(req.query.limit, 20, 50);
-    if (!page || !limit || Object.keys(req.query).some(key => key !== 'page' && key !== 'limit')) {
-      return errorResponse(res, 422, 'Use page 1–500 and limit 1–50.');
-    }
-    res.json(await listTransactions(req.userId, page, limit));
+    const query = historyQuery(req);
+    if (!query) return errorResponse(res, 422, 'Provide valid pagination and an optional currency.');
+    res.json(await listTransactions(req.userId, query.page, query.limit, null, query));
   });
 
   app.get('/api/wallet/snapshot', async (req, res) => {
-    const query = pageQuery(req);
-    if (!query) return errorResponse(res, 422, 'Use page 1–500 and limit 1–50.');
-    res.json(await walletSnapshot(req.userId, query.page, query.limit));
+    const query = historyQuery(req);
+    if (!query) return errorResponse(res, 422, 'Provide valid pagination and an optional currency.');
+    res.json(await walletSnapshot(req.userId, query.page, query.limit, query));
   });
 
   app.get('/api/payout/options', async (_req, res) => {
@@ -160,10 +173,14 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
 
   const json = express.json({ limit: '4kb', inflate: false });
   const configuredReviewers = reviewerCredentials ?? (reviewerToken ? { 'review-service': reviewerToken } : {});
-  const reviewers = new Map(Object.entries(configuredReviewers).map(([id, code]) => [id, {
-    digest: createHash('sha256').update(code).digest(),
-    sessionKey: createHmac('sha256', jwtSecret).update(JSON.stringify([reviewerAudience, id, code])).digest(),
-  }]));
+  const reviewers = new Map(Object.entries(configuredReviewers).map(([id, value]) => {
+    const { code, permissions } = reviewerAccount(value);
+    return [id, {
+      permissions,
+      digest: createHash('sha256').update(code).digest(),
+      sessionKey: createHmac('sha256', jwtSecret).update(JSON.stringify([reviewerAudience, id, code])).digest(),
+    }];
+  }));
   const reviewLimit = rateLimit({
     limit: 120, windowMs: 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
     keyGenerator: req => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? ''),
@@ -184,7 +201,7 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
     const token = jwt.sign({}, account.sessionKey, {
       subject: id, algorithm: 'HS256', issuer, audience: reviewerAudience, expiresIn: '20m',
     });
-    res.json({ token });
+    res.json({ token, permissions: account.permissions });
   });
   app.use('/api/admin', reviewLimit, (req, res, next) => {
     if (!reviewers.size) return errorResponse(res, 404, 'Endpoint not found.');
@@ -193,17 +210,19 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
       const id = jwt.decode(token)?.sub;
       const account = reviewers.get(id);
       if (!account) return errorResponse(res, 403, 'Reviewer access required.');
-      jwt.verify(token, account.sessionKey, {
-        algorithms: ['HS256'], issuer, audience: reviewerAudience, subject: id,
+      const claims = jwt.verify(token, account.sessionKey, {
+        algorithms: ['HS256'], issuer, audience: reviewerAudience, subject: id, maxAge: '20m',
       });
+      if (!Number.isSafeInteger(claims.exp)) return errorResponse(res, 403, 'Reviewer access required.');
       req.reviewerId = id;
+      req.reviewerPermissions = account.permissions;
     } catch {
       return errorResponse(res, 403, 'Reviewer access required.');
     }
     next();
   });
 
-  app.get('/api/admin/withdrawals', async (req, res) => {
+  app.get('/api/admin/withdrawals', requirePermission('read'), async (req, res) => {
     const query = pageQuery(req, ['status']);
     const { status } = req.query;
     if (!query || (status !== undefined && !['PENDING', 'PROCESSING', 'APPROVED', 'REJECTED', 'CANCELLED'].includes(status))) {
@@ -212,24 +231,37 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
     res.json(await listWithdrawals(status ? { status } : {}, query.page, query.limit, null, true));
   });
 
-  app.get('/api/admin/transactions', async (req, res) => {
+  app.get('/api/admin/transactions', requirePermission('read'), async (req, res) => {
     const query = pageQuery(req, ['userId']);
     const { userId } = req.query;
     if (!query || (userId !== undefined && (typeof userId !== 'string' || !mongoose.isObjectIdOrHexString(userId)))) {
       return errorResponse(res, 422, 'Provide a valid wallet ID and pagination.');
     }
-    res.json(await listTransactions(userId, query.page, query.limit));
+    res.json(await listTransactions(userId, query.page, query.limit, null, { includeAudit: true }));
   });
 
-  app.post('/api/admin/wallet/:userId/adjustments', json, async (req, res) => {
+  app.post('/api/admin/wallet/:userId/adjustments', requirePermission('adjust'), json, async (req, res) => {
     if (!mongoose.isObjectIdOrHexString(req.params.userId)) return errorResponse(res, 404, 'Wallet not found.');
     const result = await adjustWallet(req.params.userId, req.body, req.reviewerId);
     res.status(result.replayed ? 200 : 201).json(result);
   });
 
-  app.patch('/api/admin/withdrawals/:id', json, async (req, res) => {
+  app.patch('/api/admin/withdrawals/:id', requirePermission('review'), json, async (req, res) => {
     if (!mongoose.isObjectIdOrHexString(req.params.id)) return errorResponse(res, 404, 'Withdrawal not found.');
     res.json({ withdrawal: await reviewWithdrawal(req.params.id, req.body, req.reviewerId) });
+  });
+
+  app.get('/api/admin/withdrawals/:id/events', requirePermission('audit'), async (req, res) => {
+    const query = pageQuery(req);
+    const { id } = req.params;
+    if (!query) return errorResponse(res, 422, 'Use page 1–500 and limit 1–50.');
+    if (!mongoose.isObjectIdOrHexString(id) || !await Withdrawal.exists({ _id: id })) {
+      return errorResponse(res, 404, 'Withdrawal not found.');
+    }
+    const { page, limit } = query;
+    const events = await WithdrawalEvent.find({ withdrawalId: id }).sort({ createdAt: 1, _id: 1 })
+      .skip((page - 1) * limit).limit(limit + 1).lean();
+    res.json({ records: events.slice(0, limit), page, limit, hasMore: events.length > limit });
   });
 
   app.use((_req, res) => errorResponse(res, 404, 'Endpoint not found.'));

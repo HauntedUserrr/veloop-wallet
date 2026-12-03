@@ -15,9 +15,11 @@ The wallet API uses Node.js, Express and MongoDB. Demo sign-in creates a wallet 
 
 For API review, follow the [API walkthrough](API_DOCUMENTATION.md) or import the [Postman collection](VELOOP.postman_collection.json). A ₹100 sample UPI withdrawal deducts 19,500 VEs, leaves 5,500 VEs, and appears as pending. Repeating the request with the same key returns the original withdrawal.
 
-Run `npm test` against an isolated MongoDB replica set. The 24 integration tests cover concurrent withdrawals and review decisions, duplicate keys, refund and amount boundaries, reviewer sessions, demo issuance budgets, and rolled-back writes. See the [review evidence](docs/REVIEW_EVIDENCE.md) for the original 19-case run and the expanded run. Run `npm run build` to build the React demo.
+Run `npm test` against an isolated MongoDB replica set. The integration tests cover concurrent withdrawals and review decisions, duplicate keys, refund and amount boundaries, reviewer sessions, demo issuance budgets, and rolled-back writes. See the [review evidence](docs/REVIEW_EVIDENCE.md) for the original 19-case run and the expanded run. Run `npm run build` to build the React demo.
 
 The catalog starts with the assignment’s sample UPI tiers. Use sample destinations such as `review@sample`. Approval and rejection are simulated.
+
+See the [next review handoff](docs/NEXT_REVIEW.md) for currency support, permission roles, cursor pagination, and the payout sandbox checklist.
 
 ## Host the API
 

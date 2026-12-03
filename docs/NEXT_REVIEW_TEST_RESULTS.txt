@@ -1,0 +1,47 @@
+
+> test
+> npm test -w backend
+
+
+> test
+> node --test
+
+✔ uses the database catalog for available options and preserves configured values on reseed (2641.9019ms)
+✔ creates the pending withdrawal, linked debit and new balance together (88.6963ms)
+✔ deducts once for concurrent retries and rejects changed details under the same key (122.8333ms)
+✔ prevents overspending from separate concurrent withdrawals (92.9655ms)
+✔ rejects overridden prices, stale quotes, invalid destinations and missing keys (87.2027ms)
+✔ requires reviewer access and refunds a rejected withdrawal exactly once (146.4595ms)
+✔ approves a processing withdrawal without returning the debit (167.6111ms)
+✔ keeps withdrawal records and their destinations private (304.3927ms)
+API request failed Error undefined
+✔ rolls back the balance and ledger when saving the pending request fails (77.0429ms)
+✔ checks both quote values and recovers the original receipt by key (122.8764ms)
+✔ restricts adjustments to the reviewer and records a credit and debit once (128.7385ms)
+✔ returns CORS headers only for the configured frontend (20.7209ms)
+✔ reviewer sessions authorize dashboard reads and an atomic refund without exposing UPI data (321.2926ms)
+✔ requires a short-lived reviewer session, throttles failed logins and audits the configured reviewer ID (209.0041ms)
+✔ serializes duplicate approvals and competing terminal decisions and reconciles the ledger (308.6958ms)
+✔ rejects fractional, unsafe, and negative adjustments and reserves room for a pending refund (202.3855ms)
+✔ enforces reviewer roles, audits decisions, and reconciles all five currency balances (509.6815ms)
+✔ builds a test-only UPI request with a stable provider idempotency key (86.5166ms)
+✔ rejects live keys, bad payouts and ambiguous or mismatched provider responses (2.2348ms)
+✔ creates the wallet from its opening ledger entries (2503.5892ms)
+✔ rejects wallet and ledger reads without a valid token (17.4869ms)
+✔ keeps each demo ledger scoped to its signed-in owner (99.5483ms)
+✔ paginates without duplicating entries and validates page limits (80.3402ms)
+API request failed Error undefined
+✔ a ledger write failure rolls back the demo user and wallet (46.585ms)
+✔ demo sign-in can be disabled (10.1844ms)
+✔ reopens the same demo wallet under concurrent sign-ins without granting credits twice (72.0991ms)
+✔ enforces one shared daily issuance budget across app instances and permits re-entry (63.1109ms)
+✔ requires a correctly scoped, expiring JWT for a demo wallet (79.3326ms)
+✔ paginates a currency ledger by cursor without duplicates when new entries arrive (130.6538ms)
+ℹ tests 29
+ℹ suites 0
+ℹ pass 29
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9814.5549

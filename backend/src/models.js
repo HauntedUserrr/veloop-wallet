@@ -37,6 +37,7 @@ const entry = new mongoose.Schema({
   description: { type: String, required: true },
 }, { timestamps: { createdAt: true, updatedAt: false } });
 entry.index({ userId: 1, createdAt: -1, _id: -1 });
+entry.index({ userId: 1, currency: 1, createdAt: -1, _id: -1 });
 entry.index({ createdAt: -1, _id: -1 });
 entry.index({ userId: 1, adjustmentId: 1 }, { unique: true, partialFilterExpression: { adjustmentId: { $type: 'string' } } });
 

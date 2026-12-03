@@ -55,8 +55,19 @@ export async function createDemoWallet(demoKeyHash, dailyLimit) {
   });
 }
 
-export async function listTransactions(userId, page, limit, session = null) {
-  const records = await Ledger.find(userId ? { userId } : {})
+export async function listTransactions(userId, page, limit, session = null,
+  { after, currency, includeAudit = false } = {}) {
+  const filter = { ...(userId && { userId }), ...(currency && { currency }) };
+  if (after) {
+    const anchor = await Ledger.findOne({ ...filter, _id: after }).select('createdAt').session(session).lean();
+    if (!anchor) throw new PayoutError(422, 'INVALID_CURSOR', 'The history cursor does not match this wallet and currency.');
+    filter.$or = [
+      { createdAt: { $lt: anchor.createdAt } },
+      { createdAt: anchor.createdAt, _id: { $lt: anchor._id } },
+    ];
+  }
+  const records = await Ledger.find(filter)
+    .select(includeAudit ? '' : '-actor -adjustmentId')
     .sort({ createdAt: -1, _id: -1 })
     .skip((page - 1) * limit)
     .limit(limit + 1)
@@ -71,7 +82,8 @@ export async function listTransactions(userId, page, limit, session = null) {
     entry.status = entry.source === 'WITHDRAWAL' && withdrawal && String(withdrawal.userId) === String(entry.userId)
       ? withdrawal.status : 'POSTED';
   }
-  return { records: visible, page, limit, hasMore: page < 500 && records.length > limit };
+  const nextCursor = records.length > limit ? String(visible.at(-1)._id) : null;
+  return { records: visible, page, limit, hasMore: Boolean(nextCursor) && (Boolean(after) || page < 500), nextCursor };
 }
 
 export async function listWithdrawals(filter, page, limit, session = null, admin = false) {
@@ -86,11 +98,11 @@ export async function listWithdrawals(filter, page, limit, session = null, admin
   };
 }
 
-export function walletSnapshot(userId, page, limit) {
+export function walletSnapshot(userId, page, limit, historyQuery) {
   return mongoose.connection.transaction(async session => {
     const wallet = await Wallet.findById(userId).select('balances updatedAt -_id').session(session).lean();
     if (!wallet) throw new PayoutError(404, 'WALLET_NOT_FOUND', 'Wallet not found.');
-    const history = await listTransactions(userId, page, limit, session);
+    const history = await listTransactions(userId, page, limit, session, historyQuery);
     const withdrawals = await listWithdrawals({ userId }, 1, 20, session);
     return { wallet, history, withdrawals };
   }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } });

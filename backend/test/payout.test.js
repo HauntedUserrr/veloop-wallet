@@ -176,7 +176,7 @@ test('checks both quote values and recovers the original receipt by key', async 
   const session = (await request(createApp({
     jwtSecret: payoutKey.toString('hex'), payoutKey, demoEnabled: true,
   })).post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201)).body;
-  const instance = request(createApp({ jwtSecret: payoutKey.toString('hex'), payoutKey }));
+  const instance = request(createApp({ jwtSecret: payoutKey.toString('hex'), payoutKey, demoEnabled: true }));
   const key = randomUUID();
   const send = quotedAmountPaise => instance.post('/api/withdrawals')
     .auth(session.token, { type: 'bearer' }).set('Idempotency-Key', key)
@@ -359,4 +359,56 @@ test('rejects fractional, unsafe, and negative adjustments and reserves room for
     .send({ status: 'REJECTED', reason: 'Check the reserved refund headroom' }).expect(200);
   assert.equal(await balance(owner), Number.MAX_SAFE_INTEGER);
   await adjust(1).expect(409);
+});
+
+test('enforces reviewer roles, audits decisions, and reconciles all five currency balances', async () => {
+  const codes = Object.fromEntries(['observer', 'reviewer', 'admin'].map(role => [role, randomBytes(32).toString('hex')]));
+  const instance = request(createApp({
+    jwtSecret: randomBytes(32).toString('hex'), payoutKey, demoEnabled: true,
+    reviewerCredentials: Object.fromEntries(Object.entries(codes).map(([role, code]) => [role, { code, role }])),
+  }));
+  const [observer, reviewer, admin] = await Promise.all(Object.values(codes).map(code => reviewerSession(instance, code)));
+  const auth = (query, token) => query.auth(token, { type: 'bearer' });
+  const { body: owner } = await instance.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
+  const apply = (currency, type, token = admin) => auth(
+    instance.post('/api/admin/wallet/' + owner.user.id + '/adjustments'), token,
+  ).send({ adjustmentId: randomUUID(), amount: 1, currency, type, description: 'Currency test' });
+
+  await auth(instance.get('/api/admin/withdrawals'), observer).expect(200);
+  await apply('gems', 'CREDIT', observer).expect(403);
+  await apply('gems', 'CREDIT', reviewer).expect(403);
+  const before = (await Wallet.findById(owner.user.id).lean()).balances;
+  for (const currency of Object.keys(before)) {
+    await apply(currency, 'CREDIT').expect(201);
+    await apply(currency, 'DEBIT').expect(201);
+  }
+  await apply('unknown', 'CREDIT').expect(422);
+
+  await PayoutOption.create({ _id: 'upi_sves_test', currency: 'sves', cost: 1000, method: 'upi', amountPaise: 1000, active: true });
+  try {
+    const { body: { withdrawal } } = await auth(instance.post('/api/withdrawals'), owner.token)
+      .set('Idempotency-Key', randomUUID()).send({ optionId: 'upi_sves_test', upiId: 'review@sample' }).expect(201);
+    assert.equal((await Wallet.findById(owner.user.id).lean()).balances.sves, before.sves - 1000);
+    const route = '/api/admin/withdrawals/' + withdrawal.id;
+    await auth(instance.patch(route), observer).send({ status: 'PROCESSING' }).expect(403);
+    const cancel = () => auth(instance.patch(route), reviewer).send({ status: 'CANCELLED', reason: 'Test cancellation' });
+    await Promise.all([cancel().expect(200), cancel().expect(200)]);
+    await auth(instance.get(route + '/events'), observer).expect(403);
+    const { body: events } = await auth(instance.get(route + '/events?limit=1'), reviewer).expect(200);
+    const { body: following } = await auth(instance.get(route + '/events?limit=1&page=2'), reviewer).expect(200);
+    assert.equal(events.hasMore, true);
+    assert.deepEqual(following.records.map(event => [event.actor, event.from, event.to]), [['reviewer', 'PENDING', 'CANCELLED']]);
+    assert.equal(await Ledger.countDocuments({ withdrawalId: withdrawal.id, source: 'WITHDRAWAL_REVERSAL', currency: 'sves' }), 1);
+  } finally {
+    await PayoutOption.deleteOne({ _id: 'upi_sves_test' });
+  }
+
+  const { body: { wallet } } = await auth(instance.get('/api/wallet'), owner.token).expect(200);
+  const entries = await Ledger.find({ userId: owner.user.id }).lean();
+  for (const [currency, expected] of Object.entries(before)) {
+    const total = entries.filter(entry => entry.currency === currency)
+      .reduce((sum, entry) => sum + (entry.type === 'DEBIT' ? -entry.amount : entry.amount), 0);
+    assert.equal(wallet.balances[currency], expected);
+    assert.equal(wallet.balances[currency], total);
+  }
 });

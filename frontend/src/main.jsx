@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Admin } from './admin.jsx';
 import { amount, api, cost, count, currencies, formatDate, saved, useResource } from './api.js';
-import { Ledger, Notice, Pagination, Status } from './components.jsx';
+import { Ledger, Notice, Status } from './components.jsx';
 import './styles.css';
 
 const sessionKey = 'veloop-rebuild-session';
@@ -19,9 +19,13 @@ function SessionExpired({ onExit }) {
 }
 
 function Wallet({ session, onExit }) {
-  const [page, setPage] = useState(1);
+  const [currency, setCurrency] = useState('');
+  const [cursors, setCursors] = useState([null]);
   const [revision, setRevision] = useState(0);
-  const { data, loading, error } = useResource('/wallet/snapshot?page=' + page + '&limit=8', session.token, revision, true);
+  const query = new URLSearchParams({ limit: 8 });
+  if (currency) query.set('currency', currency);
+  if (cursors.at(-1)) query.set('after', cursors.at(-1));
+  const { data, loading, error } = useResource('/wallet/snapshot?' + query, session.token, revision, true);
   if (error?.status === 401) return <SessionExpired onExit={onExit} />;
   return <>
     <div className="page-head"><div><h1>Your wallet</h1><p>Track your rewards and wallet activity.</p></div>
@@ -42,10 +46,18 @@ function Wallet({ session, onExit }) {
       </div>
       <section className="panel" aria-busy={loading}>
         <div className="section-head"><h2>Transaction history</h2>
+          <label>Currency<select value={currency} onChange={event => { setCurrency(event.target.value); setCursors([null]); }}>
+            <option value="">All currencies</option>
+            {Object.entries(currencies).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+          </select></label>
           <details className="wallet-reference"><summary>Wallet reference</summary><code>{session.user.id}</code></details>
         </div>
         <Ledger records={data.history.records} />
-        <Pagination data={data.history} setPage={setPage} busy={loading} />
+        <div className="row-actions">
+          <button disabled={loading || cursors.length === 1} onClick={() => setCursors(items => items.slice(0, -1))}>Previous</button>
+          <span>Page {cursors.length}</span>
+          <button disabled={loading || !data.history.nextCursor} onClick={() => setCursors(items => [...items, data.history.nextCursor])}>Next</button>
+        </div>
       </section>
     </>}
   </>;

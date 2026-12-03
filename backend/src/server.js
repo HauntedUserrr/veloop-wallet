@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { createApp } from './app.js';
+import { reviewerAccount } from './reviewer.js';
 import { connectDatabase } from './models.js';
 import { seedPayoutOptions } from './payout.js';
 
@@ -34,16 +35,15 @@ try {
       throw new Error();
     }
     const entries = Object.entries(reviewerCredentials);
-    if (entries.some(([id, code]) => !/^[a-z][a-z0-9_-]{0,63}$/.test(id) ||
-      typeof code !== 'string' || !/^\S{32,256}$/.test(code)) ||
-      new Set(entries.map(([, code]) => code)).size !== entries.length) {
+    const codes = entries.map(([, account]) => reviewerAccount(account).code);
+    if (entries.some(([id]) => !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) || new Set(codes).size !== entries.length) {
       throw new Error();
     }
   } else if (REVIEWER_TOKEN && !/^\S{32,256}$/.test(REVIEWER_TOKEN)) {
     throw new Error();
   }
 } catch {
-  console.error('Configure distinct reviewer codes of 32–256 non-whitespace characters and valid reviewer IDs.');
+  console.error('Configure distinct reviewer codes of 32–256 non-whitespace characters, valid IDs and roles.');
   process.exit(1);
 }
 

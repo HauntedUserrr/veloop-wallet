@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import mongoose from 'mongoose';
+import jwt from 'jsonwebtoken';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
@@ -120,4 +121,45 @@ test('enforces one shared daily issuance budget across app instances and permits
   const winner = attempts.findIndex(response => response.status === 201);
   await clients[1 - winner].post('/api/auth/demo').set('Idempotency-Key', keys[winner]).expect(200);
   assert.equal((await DemoBudget.findById(day)).issued, issued + 1);
+});
+
+test('requires a correctly scoped, expiring JWT for a demo wallet', async () => {
+  const current = await signIn();
+  const signed = (secret, { expiresIn = '2h', ...options } = {}) => jwt.sign({}, secret, {
+    subject: current.user.id, algorithm: 'HS256', issuer: 'veloop-wallet',
+    audience: 'wallet-api', ...(expiresIn !== null && { expiresIn }), ...options,
+  });
+  for (const token of [
+    signed(jwtSecret, { expiresIn: -1 }),
+    signed(jwtSecret, { audience: 'wallet-review' }),
+    signed(jwtSecret, { issuer: 'other-service' }),
+    signed(jwtSecret, { expiresIn: null }),
+    signed(randomBytes(32).toString('hex')),
+  ]) {
+    await api.get('/api/wallet').auth(token, { type: 'bearer' }).expect(401);
+  }
+  await request(createApp({ jwtSecret })).get('/api/wallet').auth(current.token, { type: 'bearer' }).expect(401);
+  await api.get('/api/wallet').auth(current.token, { type: 'bearer' }).expect(200);
+});
+
+test('paginates a currency ledger by cursor without duplicates when new entries arrive', async () => {
+  const owner = await signIn();
+  const other = await signIn();
+  const history = (token, query) => api.get('/api/wallet/transactions')
+    .auth(token, { type: 'bearer' }).query(query);
+  const { body: first } = await history(owner.token, { currency: 'ves', limit: 2 }).expect(200);
+  const newest = first.records[0];
+  await Ledger.create({
+    userId: owner.user.id, currency: 'ves', type: 'CREDIT', amount: 1,
+    balanceBefore: 25000, balanceAfter: 25001, createdAt: new Date(new Date(newest.createdAt).getTime() + 1000),
+    source: 'TEST', description: 'Insert a newer row between pages',
+  });
+  const { body: second } = await history(owner.token, { currency: 'ves', limit: 2, after: first.nextCursor }).expect(200);
+  assert.equal(second.nextCursor, null);
+  assert.equal(new Set([...first.records, ...second.records].map(entry => entry._id)).size, 4);
+  assert.ok(second.records.every(entry => entry.currency === 'ves'));
+  await history(other.token, { currency: 'ves', after: first.nextCursor }).expect(422);
+  await history(owner.token, { currency: 'sves', after: first.nextCursor }).expect(422);
+  await history(owner.token, { currency: 'NOPE' }).expect(422);
+  await history(owner.token, { page: 2, after: first.nextCursor }).expect(422);
 });
