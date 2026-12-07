@@ -21,6 +21,8 @@ The catalog starts with the assignment’s sample UPI tiers. Use sample destinat
 
 See the [next review handoff](docs/NEXT_REVIEW.md) for currency support, permission roles, cursor pagination, and the payout sandbox checklist.
 
+For the latest browser scenarios and release checks, see [the quality review](docs/QUALITY_REVIEW.md).
+
 ## Host the API
 
 Use a separate MongoDB Atlas database. On Render, use `npm ci --omit=dev` as the build command and `npm start` as the start command. Set `HOST=0.0.0.0`, the Atlas connection string, separate secret keys, and `DEMO_ENABLED=true` in the service environment. Use `/api/health` as its health check. Store `REVIEWER_CREDENTIALS` in the backend secret store and deliver each code privately to its assigned reviewer. The dashboard exchanges the code for a 20-minute token held in memory. Set `DEMO_DAILY_WALLET_LIMIT` to bound new wallets per day. Configure `TRUST_PROXY_HOPS` for the service’s verified proxy path.

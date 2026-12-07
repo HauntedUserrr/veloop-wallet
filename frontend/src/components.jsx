@@ -6,7 +6,7 @@ export function Status({ value }) {
 }
 
 export function Notice({ error, children }) {
-  return <p className={error ? 'notice error' : 'notice'} role={error ? 'alert' : 'status'}>{children}</p>;
+  return <div className={error ? 'notice error' : 'notice'} role={error ? 'alert' : 'status'}>{children}</div>;
 }
 
 export function Pagination({ data, setPage, busy }) {
@@ -23,11 +23,14 @@ export function Ledger({ records, admin = false }) {
     <thead><tr><th scope="col">Transaction</th><th scope="col">Amount</th><th scope="col">Date</th>
       <th scope="col">Status</th><th scope="col">Reference</th>{admin && <th scope="col">Wallet</th>}</tr></thead>
     <tbody>{records.map(item => <tr key={item._id}>
-      <td data-label="Transaction"><strong>{item.description}</strong><small>{item.type === 'DEBIT' ? 'Debit' : 'Credit'}</small></td>
-      <td data-label="Amount" className="numeric">{item.type === 'DEBIT' ? '−' : '+'}{count.format(item.amount)} {currencies[item.currency]}</td>
+      <td data-label="Transaction"><div className="ledger-transaction">
+        <span aria-hidden="true" className={'ledger-icon ' + item.type.toLowerCase()}>{item.type === 'DEBIT' ? '↗' : '↙'}</span>
+        <div><strong>{item.description}</strong><small>{item.type === 'DEBIT' ? 'Debit' : 'Credit'}</small></div>
+      </div></td>
+      <td data-label="Amount" className={"numeric ledger-amount " + item.type.toLowerCase()}>{item.type === 'DEBIT' ? '−' : '+'}{count.format(item.amount)} {currencies[item.currency]}</td>
       <td data-label="Date"><time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time></td>
       <td data-label="Status"><Status value={item.status ?? 'POSTED'} /></td>
-      <td data-label="Reference"><code>{item._id}</code></td>
+      <td data-label="Reference"><details className="ledger-reference"><summary>View ID</summary><code>{item._id}</code></details></td>
       {admin && <td data-label="Wallet"><code>{item.userId}</code></td>}
     </tr>)}</tbody>
   </table></div>;

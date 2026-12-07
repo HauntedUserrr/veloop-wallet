@@ -25,41 +25,44 @@ function Wallet({ session, onExit }) {
   const query = new URLSearchParams({ limit: 8 });
   if (currency) query.set('currency', currency);
   if (cursors.at(-1)) query.set('after', cursors.at(-1));
-  const { data, loading, error } = useResource('/wallet/snapshot?' + query, session.token, revision, true);
-  if (error?.status === 401) return <SessionExpired onExit={onExit} />;
+  const wallet = useResource('/wallet', session.token, revision, true);
+  const history = useResource('/wallet/transactions?' + query, session.token, revision, true);
+  if (wallet.error?.status === 401 || history.error?.status === 401) return <SessionExpired onExit={onExit} />;
   return <>
-    <div className="page-head"><div><h1>Your wallet</h1><p>Track your rewards and wallet activity.</p></div>
-      <button onClick={() => setRevision(value => value + 1)} disabled={loading}>Refresh</button></div>
-    {error && <Notice error>{error.message}</Notice>}
-    {loading && <Notice>Loading wallet…</Notice>}
-    {data && <>
+    <div className="page-head"><div><h1>Wallet overview</h1><p>View your rewards balances and transaction activity.</p></div>
+      <button onClick={() => setRevision(value => value + 1)} disabled={wallet.loading || history.loading}>Refresh</button></div>
+    {wallet.error && <Notice error>{wallet.error.message}</Notice>}
+    {wallet.loading && !wallet.data && <Notice>Loading wallet…</Notice>}
+    {wallet.data &&
       <div className="wallet-grid">
         <section className="balance-card" aria-labelledby="available">
-          <h2 id="available">Available rewards</h2>
-          <p className="balance-value">{count.format(data.wallet.balances.ves)} <span>VEs</span></p>
+          <h2 id="available">Available balance</h2>
+          <p className="balance-value">{count.format(wallet.data.wallet.balances.ves)} <span>VEs</span></p>
           <a className="button primary" href="/payout">Withdraw rewards <span aria-hidden="true">→</span></a>
         </section>
-        <section className="panel other-balances"><h2>Other balances</h2>
-          <dl>{Object.entries(data.wallet.balances).filter(([code]) => code !== 'ves').map(([code, balance]) =>
+        <section className="panel other-balances"><h2>Reward balances</h2>
+          <dl>{Object.entries(wallet.data.wallet.balances).filter(([code]) => code !== 'ves').map(([code, balance]) =>
             <div key={code}><dt>{currencies[code]}</dt><dd>{count.format(balance)}</dd></div>)}</dl>
         </section>
+      </div>}
+    <section className="panel ledger-panel" aria-busy={history.loading}>
+      <div className="section-head"><div><h2>Transaction history</h2><p className="field-note">Credits, withdrawals and refunds</p></div>
+        <div className="inline-field"><label htmlFor="history-currency">Currency</label><select id="history-currency" value={currency} onChange={event => { setCurrency(event.target.value); setCursors([null]); }}>
+          <option value="">All currencies</option>
+          {Object.entries(currencies).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+        </select></div>
+        <details className="wallet-reference"><summary>Wallet reference</summary><code>{session.user.id}</code></details>
       </div>
-      <section className="panel" aria-busy={loading}>
-        <div className="section-head"><h2>Transaction history</h2>
-          <label>Currency<select value={currency} onChange={event => { setCurrency(event.target.value); setCursors([null]); }}>
-            <option value="">All currencies</option>
-            {Object.entries(currencies).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-          </select></label>
-          <details className="wallet-reference"><summary>Wallet reference</summary><code>{session.user.id}</code></details>
-        </div>
-        <Ledger records={data.history.records} />
-        <div className="row-actions">
-          <button disabled={loading || cursors.length === 1} onClick={() => setCursors(items => items.slice(0, -1))}>Previous</button>
-          <span>Page {cursors.length}</span>
-          <button disabled={loading || !data.history.nextCursor} onClick={() => setCursors(items => [...items, data.history.nextCursor])}>Next</button>
-        </div>
-      </section>
-    </>}
+      {history.error && <Notice error>{history.error.message}{history.error.code === 'INVALID_CURSOR' && <> <button
+        onClick={() => setCursors([null])}>Return to newest transactions</button></>}</Notice>}
+      {history.loading && !history.data && <Notice>Loading transactions…</Notice>}
+      {history.data && <Ledger records={history.data.records} />}
+      <div className="pagination">
+        <button disabled={history.loading || cursors.length === 1} onClick={() => setCursors(items => items.slice(0, -1))}>Previous</button>
+        <span>Page {cursors.length}</span>
+        <button disabled={history.loading || !history.data?.nextCursor} onClick={() => setCursors(items => [...items, history.data?.nextCursor])}>Next</button>
+      </div>
+    </section>
   </>;
 }
 
@@ -71,6 +74,7 @@ function Payout({ session, onExit }) {
   const [pending, setPending] = useState(() => saved(storageKey));
   const [receipt, setReceipt] = useState(null);
   const [failure, setFailure] = useState('');
+  const [destinationError, setDestinationError] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const lock = useRef(false);
@@ -90,6 +94,7 @@ function Payout({ session, onExit }) {
     setReceipt(withdrawal);
     setSelection('');
     setUpiId('');
+    setDestinationError('');
     refresh();
   }
 
@@ -132,7 +137,9 @@ function Payout({ session, onExit }) {
           sessionStorage.removeItem(storageKey);
           if ([409, 422].includes(error.status)) refresh();
         }
-        setFailure(error.message);
+        setFailure(!error.status || error.status >= 500
+          ? 'We could not confirm the outcome. Check your receipt before retrying.'
+          : error.message);
         setConfirmation(null);
       }
     });
@@ -140,14 +147,15 @@ function Payout({ session, onExit }) {
 
   function confirm(event) {
     event.preventDefault();
-    if (!option || (!pending && !ready)) return;
+    if (!option || (!pending && (!ready || insufficient))) return;
     const destination = upiId.trim().toLowerCase();
     if (!upiPattern.test(destination)) {
-      setFailure('Enter a UPI ID in the form name@provider.');
+      setDestinationError('Enter a UPI ID in the form name@provider.');
       upiInput.current?.focus();
       return;
     }
     setFailure('');
+    setDestinationError('');
     setConfirmation({ option, upiId: destination });
   }
 
@@ -173,9 +181,12 @@ function Payout({ session, onExit }) {
               <option value={pending.option.id}>{amount(pending.option)} · {cost(pending.option)}</option>}
           </select></label>
           <label>UPI ID<input ref={upiInput} required value={upiId} disabled={busy || !!confirmation} spellCheck={false} autoCapitalize="none"
-            autoComplete="off" maxLength={192} placeholder="name@provider" onChange={event => setUpiId(event.target.value)} /></label>
+            autoComplete="off" maxLength={192} placeholder="name@provider" aria-invalid={!!destinationError}
+            aria-describedby={destinationError ? 'upi-error' : undefined}
+            onChange={event => { setUpiId(event.target.value); setDestinationError(''); }} />
+            {destinationError && <span className="field-error" role="alert" id="upi-error">{destinationError}</span>}</label>
           <button className="text-button" type="button" disabled={busy || !!confirmation}
-            onClick={() => setUpiId('review@sample')}>Use sample UPI ID</button>
+            onClick={() => { setUpiId('review@sample'); setDestinationError(''); }}>Use sample UPI ID</button>
           {option && Number.isFinite(balance) && <dl className="quote-summary">
             <div><dt>Available balance</dt><dd>{count.format(balance)} {currencies[option.currency]}</dd></div>
             <div><dt>Withdrawal cost</dt><dd>{cost(option)}</dd></div>
@@ -189,7 +200,7 @@ function Payout({ session, onExit }) {
         </form>}
         {confirmation && <section className="confirmation" aria-label="Confirm withdrawal">
           <h3>Confirm withdrawal</h3>
-          <p>Send {amount(confirmation.option)} to <strong>{confirmation.upiId}</strong> using {cost(confirmation.option)}.</p>
+          <p>Request a simulated {amount(confirmation.option)} payout to <strong>{confirmation.upiId}</strong> using {cost(confirmation.option)}.</p>
           <div className="row-actions"><button disabled={busy} onClick={() => { setConfirmation(null); requestAnimationFrame(() => upiInput.current?.focus()); }}>Cancel</button>
             <button autoFocus className="primary" disabled={busy} onClick={submit}>{busy ? 'Submitting…' : 'Confirm withdrawal'}</button></div>
         </section>}
@@ -235,32 +246,39 @@ function App() {
 
   function endDemo() {
     sessionStorage.removeItem(sessionKey);
-    sessionStorage.removeItem(pendingKey + ':' + session.user.id);
     setSession(null);
   }
 
-  return <>
+  return <div className="app-frame">
     <a className="skip" href="#main">Skip to content</a>
-    <header className="topbar"><div className="shell topbar-content">
-      <a className="brand" href="/wallet"><span className="brand-mark" aria-hidden="true">V</span> VELOOP <small>Rewards</small></a>
+    <header className="topbar"><div className="topbar-content">
+      <a className="brand" href="/wallet"><span className="brand-mark" aria-hidden="true">V</span><span>VELoop<small>Rewards Wallet</small></span></a>
       <nav aria-label="Main navigation">
-        <a href="/wallet" aria-current={route === '/wallet' ? 'page' : undefined}>Wallet</a>
-        <a href="/payout" aria-current={route === '/payout' ? 'page' : undefined}>Withdraw</a>
-        <a href="/admin" aria-current={route === '/admin' ? 'page' : undefined}>Admin</a>
+        <a href="/wallet" aria-current={route === '/wallet' ? 'page' : undefined}><span aria-hidden="true">▤</span> Wallet</a>
+        <a href="/payout" aria-current={route === '/payout' ? 'page' : undefined}><span aria-hidden="true">↗</span> Withdraw</a>
+        <a href="/admin" aria-current={route === '/admin' ? 'page' : undefined}><span aria-hidden="true">⌘</span> Reviewer</a>
       </nav>
       {session && route !== '/admin' && <button className="end-demo" onClick={endDemo}>End demo</button>}
     </div></header>
-    <main id="main" className="shell">
+    <main id="main" className="shell" tabIndex={-1}>
       {route === '/admin' ? <Admin /> : session ? route === '/payout' ? <Payout session={session} onExit={endDemo} /> : <Wallet session={session} onExit={endDemo} /> :
-        <section className="panel sign-in">
-          <h1>Rewards wallet</h1>
-          <p>Open a demo wallet with 25,000 VEs to view your ledger and try a UPI withdrawal.</p>
-          <button className="primary" disabled={busy} onClick={startDemo}>{busy ? 'Opening wallet…' : 'Start demo'}</button>
-          {busy && <p role="status">Connecting to the wallet API. It may take a minute to wake up.</p>}
-          {error && <Notice error>{error}</Notice>}
+        <section className="welcome">
+          <div className="welcome-content">
+            <p className="eyebrow">Demo workspace</p>
+            <h1>Rewards wallet</h1>
+            <p className="welcome-copy">Manage your reward balances, explore your ledger, and test a UPI withdrawal with demo credits.</p>
+            <button className="primary" disabled={busy} onClick={startDemo}>{busy ? 'Opening wallet…' : 'Start demo'} <span aria-hidden="true">↗</span></button>
+            {busy && <p role="status">Connecting to the wallet API…</p>}
+            {error && <Notice error>{error}</Notice>}
+          </div>
+          <aside className="welcome-preview balance-card">
+            <h2>Starting demo balance</h2>
+            <p className="balance-value">25,000 <span>VEs</span></p>
+            <p>Simulated withdrawals only</p>
+          </aside>
         </section>}
     </main>
-  </>;
+  </div>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

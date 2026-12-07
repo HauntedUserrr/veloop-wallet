@@ -33,7 +33,9 @@ export async function api(path, token, { body, key, method = 'GET', signal } = {
   }
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
-    throw Object.assign(new Error(data?.error ?? 'The wallet API returned an error.'), { status: response.status });
+    throw Object.assign(new Error(data?.error ?? 'The wallet API returned an error.'), {
+      status: response.status, code: data?.code,
+    });
   }
   return data;
 }

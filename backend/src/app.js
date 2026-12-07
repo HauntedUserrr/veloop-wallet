@@ -14,8 +14,8 @@ const issuer = 'veloop-wallet';
 const audience = 'wallet-api';
 const reviewerAudience = 'wallet-review';
 
-function errorResponse(res, status, message) {
-  return res.status(status).json({ error: message });
+function errorResponse(res, status, message, code) {
+  return res.status(status).json({ error: message, ...(code && { code }) });
 }
 
 function readInteger(value, fallback, max) {
@@ -46,7 +46,7 @@ function historyQuery(req) {
 
 function requirePermission(permission) {
   return (req, res, next) => req.reviewerPermissions.includes(permission)
-    ? next() : errorResponse(res, 403, 'This reviewer role cannot perform that action.');
+    ? next() : errorResponse(res, 403, 'This reviewer role cannot perform that action.', 'REVIEWER_PERMISSION_DENIED');
 }
 
 export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredentials,
@@ -209,15 +209,15 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
     try {
       const id = jwt.decode(token)?.sub;
       const account = reviewers.get(id);
-      if (!account) return errorResponse(res, 403, 'Reviewer access required.');
+      if (!account) return errorResponse(res, 403, 'Sign in as a reviewer to continue.', 'REVIEWER_SESSION_INVALID');
       const claims = jwt.verify(token, account.sessionKey, {
         algorithms: ['HS256'], issuer, audience: reviewerAudience, subject: id, maxAge: '20m',
       });
-      if (!Number.isSafeInteger(claims.exp)) return errorResponse(res, 403, 'Reviewer access required.');
+      if (!Number.isSafeInteger(claims.exp)) return errorResponse(res, 403, 'Sign in as a reviewer to continue.', 'REVIEWER_SESSION_INVALID');
       req.reviewerId = id;
       req.reviewerPermissions = account.permissions;
     } catch {
-      return errorResponse(res, 403, 'Reviewer access required.');
+      return errorResponse(res, 403, 'Sign in as a reviewer to continue.', 'REVIEWER_SESSION_INVALID');
     }
     next();
   });

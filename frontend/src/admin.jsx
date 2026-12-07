@@ -27,7 +27,7 @@ export function Admin() {
     finally { lock.current = false; setBusy(false); }
   }
 
-  if (session) return <Dashboard token={session.token} permissions={session.permissions ?? ['read', 'review', 'adjust']}
+  if (session) return <Dashboard token={session.token} permissions={session.permissions ?? ['read']}
     signOut={() => setSession(null)} />;
   return <section className="panel sign-in">
     <h1>Reviewer sign-in</h1>
@@ -57,7 +57,8 @@ function Dashboard({ token, permissions, signOut }) {
   const queue = useResource('/admin/withdrawals?page=' + page + '&limit=8' + (filter ? '&status=' + filter : ''), token, revision, true);
   const ledger = useResource('/admin/transactions?page=' + ledgerPage + '&limit=8' + (walletFilter ? '&userId=' + encodeURIComponent(walletFilter) : ''), token, revision, true);
   const events = useResource(audit && ('/admin/withdrawals/' + audit.id + '/events?page=' + audit.page), token, revision);
-  const expired = queue.error?.status === 403 || ledger.error?.status === 403 || message?.status === 403;
+  const expired = [queue.error, ledger.error, events.error, message]
+    .some(error => error?.code === 'REVIEWER_SESSION_INVALID');
 
   async function mutate(action, onSuccess) {
     if (lock.current) return;
@@ -69,7 +70,7 @@ function Dashboard({ token, permissions, signOut }) {
       setMessage({ text: onSuccess(result) });
       setRevision(value => value + 1);
     } catch (error) {
-      setMessage({ text: error.message, error: true, status: error.status });
+      setMessage({ text: error.message, error: true, code: error.code });
       if (error.status === 409) setRevision(value => value + 1);
     } finally { lock.current = false; setBusy(false); }
   }
@@ -134,17 +135,17 @@ function Dashboard({ token, permissions, signOut }) {
   }
 
   return <>
-    <div className="page-head"><div><h1>Wallet administration</h1><p>Review simulated payouts, inspect ledger entries, and adjust demo balances.</p></div>
+    <div className="page-head"><div><h1>Reviewer workspace</h1><p>Track simulated payouts and their wallet activity.</p></div>
       <div className="row-actions">
         <button disabled={queue.loading || ledger.loading} onClick={() => setRevision(value => value + 1)}>Refresh</button>
         <button onClick={signOut}>Sign out</button>
       </div>
     </div>
     {message && <Notice error={message.error}>{message.text}</Notice>}
-    {expired ? <Notice error>Reviewer session expired. Sign out and sign in again.</Notice> : <>
+    {expired ? <Notice error>Your reviewer session has ended. <button onClick={signOut}>Sign in again</button></Notice> : <>
       <section className="panel" aria-busy={queue.loading}>
         <div className="section-head"><h2>Withdrawal queue</h2>
-          <label className="inline-field">Status<select value={filter} onChange={event => { setReview(null); setFilter(event.target.value); setPage(1); }}>
+          <label className="inline-field">Queue status<select value={filter} onChange={event => { setReview(null); setFilter(event.target.value); setPage(1); }}>
             <option value="">All statuses</option>{states.map(state => <option key={state} value={state}>{state.toLowerCase()}</option>)}
           </select></label>
         </div>

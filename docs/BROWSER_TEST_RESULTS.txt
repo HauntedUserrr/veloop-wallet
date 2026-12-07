@@ -1,0 +1,23 @@
+
+> test:e2e
+> npm run build && node scripts/browser-e2e.mjs
+
+
+> build
+> npm run build -w frontend
+
+
+> build
+> vite build
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 26 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.40 kB │ gzip:  0.28 kB
+dist/assets/index-Dz35A_lx.css    9.89 kB │ gzip:  3.15 kB
+dist/assets/index-Cb4TKu50.js   247.25 kB │ gzip: 76.33 kB
+✓ built in 548ms
+PASS desktop: currency history, observer denial, withdrawal approval, audit trail, balance and pagination
+PASS mobile: no viewport overflow, invalid UPI, lost receipt recovery, rejection and single refund
