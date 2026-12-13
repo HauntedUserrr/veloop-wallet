@@ -5,7 +5,7 @@ import { connectDatabase } from './models.js';
 import { seedPayoutOptions } from './payout.js';
 
 const { MONGO_URI, JWT_SECRET, PAYOUT_ENCRYPTION_KEY, REVIEWER_TOKEN, REVIEWER_CREDENTIALS, DEMO_ENABLED,
-  DEMO_DAILY_WALLET_LIMIT = '100',
+  DEMO_DAILY_WALLET_LIMIT = '100', DEMO_INVITE_CODE, PAYOUT_KEY_VERSION = 'v1', PAYOUT_PREVIOUS_KEYS = '{}',
   PORT = '4001', HOST = '127.0.0.1', CLIENT_ORIGIN, TRUST_PROXY_HOPS = '0' } = process.env;
 const port = Number(PORT);
 const trustProxy = Number(TRUST_PROXY_HOPS);
@@ -22,8 +22,27 @@ if (!/^[a-f\d]{64}$/i.test(PAYOUT_ENCRYPTION_KEY ?? '')) {
   console.error('Set PAYOUT_ENCRYPTION_KEY to a 32-byte key encoded as hex.');
   process.exit(1);
 }
+if (DEMO_INVITE_CODE && !/^\S{32,256}$/.test(DEMO_INVITE_CODE)) {
+  console.error('Use a random demo invitation code of 32–256 non-whitespace characters.');
+  process.exit(1);
+}
 if (!/^[0-9]+$/.test(DEMO_DAILY_WALLET_LIMIT) || !Number.isSafeInteger(demoDailyLimit) || demoDailyLimit < 1) {
   console.error('Set DEMO_DAILY_WALLET_LIMIT to a positive safe integer.');
+  process.exit(1);
+}
+
+let previousPayoutKeys;
+try {
+  const raw = JSON.parse(PAYOUT_PREVIOUS_KEYS);
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(PAYOUT_KEY_VERSION) || PAYOUT_KEY_VERSION === 'legacy' ||
+      !raw || typeof raw !== 'object' || Array.isArray(raw) || Object.entries(raw).some(([version, key]) =>
+        !/^[a-zA-Z0-9_-]{1,32}$/.test(version) || version === PAYOUT_KEY_VERSION ||
+        typeof key !== 'string' || !/^[a-f\d]{64}$/i.test(key))) {
+    throw new Error();
+  }
+  previousPayoutKeys = Object.fromEntries(Object.entries(raw).map(([id, key]) => [id, Buffer.from(key, 'hex')]));
+} catch {
+  console.error('Use a valid payout key version and a JSON object of previous 32-byte keys.');
   process.exit(1);
 }
 
@@ -53,9 +72,13 @@ try {
   const app = createApp({
     jwtSecret: JWT_SECRET,
     payoutKey: Buffer.from(PAYOUT_ENCRYPTION_KEY, 'hex'),
+    payoutKeyVersion: PAYOUT_KEY_VERSION,
+    previousPayoutKeys,
+    sharedRateLimits: true,
     reviewerToken: REVIEWER_TOKEN,
     reviewerCredentials,
     demoDailyLimit,
+    demoInviteCode: DEMO_INVITE_CODE,
     demoEnabled: DEMO_ENABLED === 'true',
     clientOrigin: CLIENT_ORIGIN,
     trustProxy,

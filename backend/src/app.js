@@ -1,12 +1,13 @@
 import express from 'express';
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
-import { currencies, User, Wallet, Withdrawal, WithdrawalEvent } from './models.js';
-import { PayoutError, payoutOptions, reviewWithdrawal, submitWithdrawal, withdrawalView } from './payout.js';
+import { currencies, LoginSession, User, Wallet, Withdrawal, WithdrawalEvent } from './models.js';
+import { PayoutError, payoutOptions, retireWithdrawalAttempt, reviewWithdrawal, submitWithdrawal, withdrawalView } from './payout.js';
 import { reviewerAccount } from './reviewer.js';
+import { MongoRateStore } from './rate-store.js';
 import { adjustWallet } from './adjustment.js';
 import { createDemoWallet, listTransactions, listWithdrawals, walletSnapshot } from './wallet.js';
 
@@ -16,6 +17,18 @@ const reviewerAudience = 'wallet-review';
 
 function errorResponse(res, status, message, code) {
   return res.status(status).json({ error: message, ...(code && { code }) });
+}
+
+async function createSession(secret, subject, audience, seconds) {
+  const jti = randomUUID();
+  await LoginSession.create({ _id: jti, subject, audience, expiresAt: new Date(Date.now() + seconds * 1000) });
+  return jwt.sign({}, secret, { subject, audience, issuer, algorithm: 'HS256', jwtid: jti, expiresIn: seconds });
+}
+
+function activeSession(claims, audience) {
+  return typeof claims.jti === 'string' && Number.isSafeInteger(claims.exp) && LoginSession.exists({
+    _id: claims.jti, subject: claims.sub, audience, expiresAt: { $gt: new Date() },
+  });
 }
 
 function readInteger(value, fallback, max) {
@@ -44,14 +57,26 @@ function historyQuery(req) {
   return { ...page, after, currency };
 }
 
+function reviewerCanAccessWallet(req, id) {
+  return !req.reviewerWalletIds || req.reviewerWalletIds.includes(id.toLowerCase());
+}
+
+function reviewerWithdrawalScope(req) {
+  return req.reviewerWalletIds ? { userId: { $in: req.reviewerWalletIds } } : {};
+}
+
 function requirePermission(permission) {
   return (req, res, next) => req.reviewerPermissions.includes(permission)
     ? next() : errorResponse(res, 403, 'This reviewer role cannot perform that action.', 'REVIEWER_PERMISSION_DENIED');
 }
 
-export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredentials,
-  demoEnabled = false, demoDailyLimit = 100, clientOrigin, trustProxy = 0 }) {
+export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previousPayoutKeys = {},
+  reviewerToken, reviewerCredentials, demoEnabled = false, demoDailyLimit = 100, demoInviteCode,
+  sharedRateLimits = false, clientOrigin, trustProxy = 0 }) {
   const app = express();
+  const storeFor = prefix => sharedRateLimits ? new MongoRateStore(prefix) : undefined;
+  const keys = { current: payoutKey, version: payoutKeyVersion, previous: previousPayoutKeys };
+  const inviteDigest = demoInviteCode && createHash('sha256').update(demoInviteCode).digest();
   app.disable('x-powered-by');
   if (trustProxy) app.set('trust proxy', trustProxy);
   app.use(helmet());
@@ -63,7 +88,7 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
       res.set('Access-Control-Allow-Origin', origin);
       if (req.method === 'OPTIONS') {
         res.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
-        res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key');
+        res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key, X-Demo-Invite');
         return res.sendStatus(204);
       }
     }
@@ -76,7 +101,7 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
   });
 
   const demoLimit = rateLimit({
-    limit: 10, windowMs: 15 * 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
+    store: storeFor('demo'), limit: 10, windowMs: 15 * 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
     handler: (_req, res) => errorResponse(res, 429, 'Too many demo requests. Try again later.'),
   });
 
@@ -87,28 +112,34 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
       return errorResponse(res, 422, 'Supply a random UUID v4 in the Idempotency-Key header.');
     }
     const demoKeyHash = createHash('sha256').update(demoKey.toLowerCase()).digest('hex');
-    const { user, created } = await createDemoWallet(demoKeyHash, demoDailyLimit);
-    const token = jwt.sign({}, jwtSecret, {
-      subject: user.id, algorithm: 'HS256', issuer, audience, expiresIn: '2h',
-    });
+    const suppliedInvite = req.get('X-Demo-Invite') ?? '';
+    const mayCreate = !inviteDigest || timingSafeEqual(inviteDigest, createHash('sha256').update(suppliedInvite).digest());
+    const { user, created } = await createDemoWallet(demoKeyHash, demoDailyLimit, mayCreate);
+    const token = await createSession(jwtSecret, user.id, audience, 2 * 60 * 60);
     res.status(created ? 201 : 200).json({ token, user });
   });
 
   app.use(['/api/wallet', '/api/payout', '/api/withdrawals'], async (req, res, next) => {
     const token = bearer(req);
-    let userId;
+    let claims;
     try {
-      const claims = jwt.verify(token, jwtSecret, { algorithms: ['HS256'], issuer, audience, maxAge: '2h' });
-      if (!Number.isSafeInteger(claims.exp)) return errorResponse(res, 401, 'Sign in to continue.');
-      userId = claims.sub;
+      claims = jwt.verify(token, jwtSecret, { algorithms: ['HS256'], issuer, audience, maxAge: '2h' });
     } catch {
       return errorResponse(res, 401, 'Sign in to continue.');
     }
-    if (!demoEnabled || !mongoose.isObjectIdOrHexString(userId) || !await User.exists({ _id: userId, demo: true })) {
+    const userId = claims.sub;
+    if (!demoEnabled || !mongoose.isObjectIdOrHexString(userId) || !await activeSession(claims, audience) ||
+        !await User.exists({ _id: userId, demo: true })) {
       return errorResponse(res, 401, 'Sign in to continue.');
     }
     req.userId = userId;
+    req.sessionId = claims.jti;
     next();
+  });
+
+  app.post('/api/wallet/session/end', async (req, res) => {
+    await LoginSession.deleteOne({ _id: req.sessionId });
+    res.sendStatus(204);
   });
 
   app.get('/api/wallet', async (req, res) => {
@@ -135,13 +166,13 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
   });
 
   const withdrawalLimit = rateLimit({
-    limit: 12, windowMs: 60_000, keyGenerator: req => req.userId,
+    store: storeFor('withdrawals'), limit: 12, windowMs: 60_000, keyGenerator: req => req.userId,
     standardHeaders: 'draft-8', legacyHeaders: false,
     handler: (_req, res) => errorResponse(res, 429, 'Too many withdrawal requests. Try again later.'),
   });
 
   app.post('/api/withdrawals', withdrawalLimit, express.json({ limit: '4kb', inflate: false }), async (req, res) => {
-    const result = await submitWithdrawal(req.userId, req.body, req.get('Idempotency-Key'), payoutKey);
+    const result = await submitWithdrawal(req.userId, req.body, req.get('Idempotency-Key'), keys);
     res.status(result.replayed ? 200 : 201).json(result);
   });
 
@@ -164,6 +195,18 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
     res.json({ withdrawal: withdrawalView(withdrawal) });
   });
 
+  app.post('/api/withdrawals/attempt/retire', withdrawalLimit, async (req, res) => {
+    const key = req.get('Idempotency-Key');
+    if (!key || !/^[a-zA-Z0-9_-]{16,128}$/.test(key)) return errorResponse(res, 422, 'Provide a valid Idempotency-Key.');
+    res.json(await retireWithdrawalAttempt(req.userId, key));
+  });
+
+  app.post('/api/withdrawals/:id/cancel', withdrawalLimit, async (req, res) => {
+    if (!mongoose.isObjectIdOrHexString(req.params.id)) return errorResponse(res, 404, 'Withdrawal not found.');
+    const decision = { status: 'CANCELLED', reason: 'Cancelled by the wallet owner before processing' };
+    res.json({ withdrawal: await reviewWithdrawal(req.params.id, decision, req.userId, req.userId) });
+  });
+
   app.get('/api/withdrawals/:id', async (req, res) => {
     if (!mongoose.isObjectIdOrHexString(req.params.id)) return errorResponse(res, 404, 'Withdrawal not found.');
     const withdrawal = await Withdrawal.findOne({ _id: req.params.id, userId: req.userId }).lean();
@@ -172,54 +215,62 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
   });
 
   const json = express.json({ limit: '4kb', inflate: false });
-  const configuredReviewers = reviewerCredentials ?? (reviewerToken ? { 'review-service': reviewerToken } : {});
+  const simulatedOnly = (_req, res, next) => demoEnabled ? next()
+    : errorResponse(res, 403, 'Simulated balance mutations are disabled.');
+  const configuredReviewers = reviewerCredentials ?? (demoEnabled && reviewerToken ? { 'review-service': reviewerToken } : {});
   const reviewers = new Map(Object.entries(configuredReviewers).map(([id, value]) => {
-    const { code, permissions } = reviewerAccount(value);
+    const { code, permissions, walletIds } = reviewerAccount(value);
     return [id, {
-      permissions,
+      permissions, walletIds,
       digest: createHash('sha256').update(code).digest(),
       sessionKey: createHmac('sha256', jwtSecret).update(JSON.stringify([reviewerAudience, id, code])).digest(),
     }];
   }));
   const reviewLimit = rateLimit({
-    limit: 120, windowMs: 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
+    store: storeFor('reviewer-requests'), limit: 120, windowMs: 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
     keyGenerator: req => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? ''),
     handler: (_req, res) => errorResponse(res, 429, 'Too many reviewer requests. Try again shortly.'),
   });
   const loginLimit = rateLimit({
-    limit: 8, windowMs: 15 * 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
+    store: storeFor('reviewer-exchange'), limit: 8, windowMs: 15 * 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
     keyGenerator: req => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? ''),
-    skipSuccessfulRequests: true,
+    skipSuccessfulRequests: !sharedRateLimits,
     handler: (_req, res) => errorResponse(res, 429, 'Too many sign-in attempts. Try again later.'),
   });
-  app.post('/api/admin/session', loginLimit, (req, res) => {
+  app.post('/api/admin/session', loginLimit, async (req, res) => {
     if (!reviewers.size) return errorResponse(res, 404, 'Endpoint not found.');
     const digest = createHash('sha256').update(bearer(req) ?? '').digest();
     const reviewer = [...reviewers].find(([, account]) => timingSafeEqual(digest, account.digest));
     if (!reviewer) return errorResponse(res, 403, 'Reviewer access required.');
     const [id, account] = reviewer;
-    const token = jwt.sign({}, account.sessionKey, {
-      subject: id, algorithm: 'HS256', issuer, audience: reviewerAudience, expiresIn: '20m',
-    });
+    const token = await createSession(account.sessionKey, id, reviewerAudience, 20 * 60);
     res.json({ token, permissions: account.permissions });
   });
-  app.use('/api/admin', reviewLimit, (req, res, next) => {
+  app.use('/api/admin', reviewLimit, async (req, res, next) => {
     if (!reviewers.size) return errorResponse(res, 404, 'Endpoint not found.');
     const token = bearer(req);
+    const id = jwt.decode(token)?.sub;
+    const account = reviewers.get(id);
+    if (!account) return errorResponse(res, 403, 'Sign in as a reviewer to continue.', 'REVIEWER_SESSION_INVALID');
+    let claims;
     try {
-      const id = jwt.decode(token)?.sub;
-      const account = reviewers.get(id);
-      if (!account) return errorResponse(res, 403, 'Sign in as a reviewer to continue.', 'REVIEWER_SESSION_INVALID');
-      const claims = jwt.verify(token, account.sessionKey, {
+      claims = jwt.verify(token, account.sessionKey, {
         algorithms: ['HS256'], issuer, audience: reviewerAudience, subject: id, maxAge: '20m',
       });
-      if (!Number.isSafeInteger(claims.exp)) return errorResponse(res, 403, 'Sign in as a reviewer to continue.', 'REVIEWER_SESSION_INVALID');
-      req.reviewerId = id;
-      req.reviewerPermissions = account.permissions;
     } catch {
       return errorResponse(res, 403, 'Sign in as a reviewer to continue.', 'REVIEWER_SESSION_INVALID');
     }
+    if (!await activeSession(claims, reviewerAudience)) return errorResponse(res, 403, 'Sign in as a reviewer to continue.', 'REVIEWER_SESSION_INVALID');
+    req.sessionId = claims.jti;
+    req.reviewerId = id;
+    req.reviewerPermissions = account.permissions;
+    req.reviewerWalletIds = account.walletIds;
     next();
+  });
+
+  app.post('/api/admin/session/end', async (req, res) => {
+    await LoginSession.deleteOne({ _id: req.sessionId });
+    res.sendStatus(204);
   });
 
   app.get('/api/admin/withdrawals', requirePermission('read'), async (req, res) => {
@@ -228,7 +279,8 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
     if (!query || (status !== undefined && !['PENDING', 'PROCESSING', 'APPROVED', 'REJECTED', 'CANCELLED'].includes(status))) {
       return errorResponse(res, 422, 'Provide a valid status and pagination.');
     }
-    res.json(await listWithdrawals(status ? { status } : {}, query.page, query.limit, null, true));
+    res.json(await listWithdrawals({ ...reviewerWithdrawalScope(req), ...(status && { status }) },
+      query.page, query.limit, null, true));
   });
 
   app.get('/api/admin/transactions', requirePermission('read'), async (req, res) => {
@@ -237,17 +289,23 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
     if (!query || (userId !== undefined && (typeof userId !== 'string' || !mongoose.isObjectIdOrHexString(userId)))) {
       return errorResponse(res, 422, 'Provide a valid wallet ID and pagination.');
     }
-    res.json(await listTransactions(userId, query.page, query.limit, null, { includeAudit: true }));
+    if (userId && !reviewerCanAccessWallet(req, userId)) return errorResponse(res, 404, 'Wallet not found.');
+    const scope = userId ?? reviewerWithdrawalScope(req).userId;
+    res.json(await listTransactions(scope, query.page, query.limit, null, { includeAudit: true }));
   });
 
-  app.post('/api/admin/wallet/:userId/adjustments', requirePermission('adjust'), json, async (req, res) => {
-    if (!mongoose.isObjectIdOrHexString(req.params.userId)) return errorResponse(res, 404, 'Wallet not found.');
+  app.post('/api/admin/wallet/:userId/adjustments', requirePermission('adjust'), simulatedOnly, json, async (req, res) => {
+    if (!mongoose.isObjectIdOrHexString(req.params.userId) || !reviewerCanAccessWallet(req, req.params.userId) ||
+        !await User.exists({ _id: req.params.userId, demo: true })) return errorResponse(res, 404, 'Wallet not found.');
     const result = await adjustWallet(req.params.userId, req.body, req.reviewerId);
     res.status(result.replayed ? 200 : 201).json(result);
   });
 
-  app.patch('/api/admin/withdrawals/:id', requirePermission('review'), json, async (req, res) => {
+  app.patch('/api/admin/withdrawals/:id', requirePermission('review'), simulatedOnly, json, async (req, res) => {
     if (!mongoose.isObjectIdOrHexString(req.params.id)) return errorResponse(res, 404, 'Withdrawal not found.');
+    if (req.reviewerWalletIds && !await Withdrawal.exists({ _id: req.params.id, ...reviewerWithdrawalScope(req) })) {
+      return errorResponse(res, 404, 'Withdrawal not found.');
+    }
     res.json({ withdrawal: await reviewWithdrawal(req.params.id, req.body, req.reviewerId) });
   });
 
@@ -255,7 +313,7 @@ export function createApp({ jwtSecret, payoutKey, reviewerToken, reviewerCredent
     const query = pageQuery(req);
     const { id } = req.params;
     if (!query) return errorResponse(res, 422, 'Use page 1–500 and limit 1–50.');
-    if (!mongoose.isObjectIdOrHexString(id) || !await Withdrawal.exists({ _id: id })) {
+    if (!mongoose.isObjectIdOrHexString(id) || !await Withdrawal.exists({ _id: id, ...reviewerWithdrawalScope(req) })) {
       return errorResponse(res, 404, 'Withdrawal not found.');
     }
     const { page, limit } = query;

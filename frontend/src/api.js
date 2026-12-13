@@ -10,12 +10,12 @@ export const formatDate = date => dates.format(new Date(date));
 export const amount = item => money.format(item.amountPaise / 100);
 export const cost = item => count.format(item.cost) + ' ' + currencies[item.currency];
 
-export function saved(key) {
-  try { return JSON.parse(sessionStorage.getItem(key)); }
+export function saved(key, storage = sessionStorage) {
+  try { return JSON.parse(storage.getItem(key)); }
   catch { return null; }
 }
 
-export async function api(path, token, { body, key, method = 'GET', signal } = {}) {
+export async function api(path, token, { body, key, invite, method = 'GET', signal } = {}) {
   let response;
   try {
     const timeout = AbortSignal.timeout(70_000);
@@ -25,12 +25,14 @@ export async function api(path, token, { body, key, method = 'GET', signal } = {
         ...(token && { Authorization: 'Bearer ' + token }),
         ...(body && { 'Content-Type': 'application/json' }),
         ...(key && { 'Idempotency-Key': key }),
+        ...(invite && { 'X-Demo-Invite': invite }),
       },
       body: body && JSON.stringify(body),
     });
   } catch {
     throw new Error('The wallet API could not be reached. Try again shortly.');
   }
+  if (response.status === 204) return null;
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
     throw Object.assign(new Error(data?.error ?? 'The wallet API returned an error.'), {

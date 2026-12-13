@@ -163,3 +163,39 @@ test('paginates a currency ledger by cursor without duplicates when new entries 
   await history(owner.token, { currency: 'NOPE' }).expect(422);
   await history(owner.token, { page: 2, after: first.nextCursor }).expect(422);
 });
+
+test('revokes a demo session on sign-out and prevents an expired demo key from minting a new token', async () => {
+  const instance = request(createApp({ jwtSecret, demoEnabled: true }));
+  const key = randomUUID();
+  const open = () => instance.post('/api/auth/demo').set('Idempotency-Key', key);
+  const { body: first } = await open().expect(201);
+  await instance.post('/api/wallet/session/end').auth(first.token, { type: 'bearer' }).expect(204);
+  await instance.get('/api/wallet').auth(first.token, { type: 'bearer' }).expect(401);
+  const { body: reissued } = await open().expect(200);
+  assert.equal(first.user.id, reissued.user.id);
+  await User.collection.updateOne({ _id: new mongoose.Types.ObjectId(first.user.id) },
+    { $set: { createdAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000) } });
+  const response = await open().expect(410);
+  assert.equal(response.body.code, 'DEMO_KEY_EXPIRED');
+});
+
+test('shares demo throttling across app instances through MongoDB', async () => {
+  const peer = () => request(createApp({ jwtSecret, demoEnabled: true, sharedRateLimits: true }));
+  const first = peer(), second = peer();
+  const key = randomUUID();
+  for (let index = 0; index < 10; index++) {
+    await (index % 2 ? second : first).post('/api/auth/demo').set('Idempotency-Key', key).expect(index ? 200 : 201);
+  }
+  await second.post('/api/auth/demo').set('Idempotency-Key', key).expect(429);
+});
+
+test('requires the configured invitation for new demo wallets but lets existing wallets re-open', async () => {
+  const demoInviteCode = randomBytes(32).toString('hex');
+  const instance = request(createApp({ jwtSecret, demoEnabled: true, demoInviteCode }));
+  const key = randomUUID();
+  const open = () => instance.post('/api/auth/demo').set('Idempotency-Key', key);
+  const refused = await open().expect(403);
+  assert.equal(refused.body.code, 'DEMO_INVITE_REQUIRED');
+  const { body } = await open().set('X-Demo-Invite', demoInviteCode).expect(201);
+  assert.equal((await open().expect(200)).body.user.id, body.user.id);
+});

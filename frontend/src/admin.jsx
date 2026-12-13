@@ -3,7 +3,8 @@ import { amount, api, cost, currencies, formatDate, useResource } from './api.js
 import { Ledger, Notice, Pagination, Status } from './components.jsx';
 
 const states = ['PENDING', 'PROCESSING', 'APPROVED', 'REJECTED', 'CANCELLED'];
-const labels = { PROCESSING: 'Start processing', APPROVED: 'Approve withdrawal', REJECTED: 'Reject and refund' };
+const labels = { PROCESSING: 'Start processing', APPROVED: 'Approve withdrawal', REJECTED: 'Reject and refund', CANCELLED: 'Cancel and refund' };
+const returnsCredits = status => status === 'REJECTED' || status === 'CANCELLED';
 
 export function Admin() {
   const [session, setSession] = useState(null);
@@ -27,8 +28,14 @@ export function Admin() {
     finally { lock.current = false; setBusy(false); }
   }
 
+  async function signOut() {
+    try { await api('/admin/session/end', session.token, { method: 'POST' }); }
+    catch (error) { if (error.code !== 'REVIEWER_SESSION_INVALID') throw error; }
+    setSession(null);
+  }
+
   if (session) return <Dashboard token={session.token} permissions={session.permissions ?? ['read']}
-    signOut={() => setSession(null)} />;
+    signOut={signOut} />;
   return <section className="panel sign-in">
     <h1>Reviewer sign-in</h1>
     <p>Enter the reviewer access code to open the withdrawal queue and wallet ledger.</p>
@@ -85,15 +92,16 @@ function Dashboard({ token, permissions, signOut }) {
   function submitReview(event) {
     event.preventDefault();
     const reason = new FormData(event.currentTarget).get('reason')?.trim();
-    if (review.status === 'REJECTED' && !reason) {
-      setMessage({ text: 'Enter a reason for rejection.', error: true });
+    if (returnsCredits(review.status) && !reason) {
+      setMessage({ text: 'Enter a reason for this decision.', error: true });
       return;
     }
     mutate(() => api('/admin/withdrawals/' + review.id, token, {
       method: 'PATCH', body: { status: review.status, ...(reason && { reason }) },
     }), ({ withdrawal }) => {
       setReview(null);
-      return withdrawal.status === 'REJECTED' ? 'Withdrawal rejected. Wallet credits refunded.' : 'Withdrawal marked ' + withdrawal.status.toLowerCase() + '.';
+      const status = withdrawal.status.toLowerCase();
+      return returnsCredits(withdrawal.status) ? 'Withdrawal ' + status + '. Wallet credits refunded.' : 'Withdrawal marked ' + status + '.';
     });
   }
 
@@ -138,11 +146,11 @@ function Dashboard({ token, permissions, signOut }) {
     <div className="page-head"><div><h1>Reviewer workspace</h1><p>Track simulated payouts and their wallet activity.</p></div>
       <div className="row-actions">
         <button disabled={queue.loading || ledger.loading} onClick={() => setRevision(value => value + 1)}>Refresh</button>
-        <button onClick={signOut}>Sign out</button>
+        <button onClick={() => mutate(signOut, () => 'Signed out.')}>Sign out</button>
       </div>
     </div>
     {message && <Notice error={message.error}>{message.text}</Notice>}
-    {expired ? <Notice error>Your reviewer session has ended. <button onClick={signOut}>Sign in again</button></Notice> : <>
+    {expired ? <Notice error>Your reviewer session has ended. <button onClick={() => mutate(signOut, () => 'Signed out.')}>Sign in again</button></Notice> : <>
       <section className="panel" aria-busy={queue.loading}>
         <div className="section-head"><h2>Withdrawal queue</h2>
           <label className="inline-field">Queue status<select value={filter} onChange={event => { setReview(null); setFilter(event.target.value); setPage(1); }}>
@@ -163,19 +171,20 @@ function Dashboard({ token, permissions, signOut }) {
                   {labels[item.status === 'PENDING' ? 'PROCESSING' : 'APPROVED']}
                 </button>
                 <button disabled={busy} onClick={() => setReview({ id: item.id, status: 'REJECTED' })}>Reject</button>
+                <button disabled={busy} onClick={() => setReview({ id: item.id, status: 'CANCELLED' })}>Cancel withdrawal</button>
               </>}
               <button disabled={busy} onClick={() => viewWallet(item.userId)}>View wallet ledger</button>
               {permissions.includes('audit') && <button onClick={() => setAudit({ id: item.id, page: 1 })}>View audit trail</button>}
             </div>
             {review?.id === item.id && <form key={review.status} className="confirmation" onSubmit={submitReview}>
               <h3>{labels[review.status]}</h3>
-              {review.status === 'REJECTED' && <>
-                <p>Rejecting this request returns {cost(item)} to the wallet.</p>
+              {returnsCredits(review.status) && <>
+                <p>This decision returns {cost(item)} to the wallet.</p>
                 <label>Reason<textarea autoFocus name="reason" required maxLength={200} /></label>
               </>}
               <div className="row-actions">
-                <button type="button" disabled={busy} onClick={() => setReview(null)}>Cancel</button>
-                <button autoFocus={review.status !== 'REJECTED'} className="primary" disabled={busy}>
+                <button type="button" disabled={busy} onClick={() => setReview(null)}>Back</button>
+                <button autoFocus={!returnsCredits(review.status)} className="primary" disabled={busy}>
                   {busy ? 'Saving…' : 'Confirm'}
                 </button>
               </div>

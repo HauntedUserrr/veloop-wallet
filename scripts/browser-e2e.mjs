@@ -58,6 +58,8 @@ async function submit(page, { loseReceipt = false } = {}) {
     }, { times: 1 });
     await page.getByRole('button', { name: 'Confirm withdrawal', exact: true }).click();
     await page.getByRole('alert').filter({ hasText: 'Check your receipt' }).waitFor();
+    await page.getByRole('button', { name: 'End demo', exact: true }).click();
+    await page.getByRole('button', { name: 'Start demo' }).click();
     await page.getByRole('button', { name: 'Check receipt' }).click();
   } else {
     await page.getByRole('button', { name: 'Confirm withdrawal', exact: true }).click();
@@ -166,7 +168,40 @@ try {
   assert.equal(retry.status(), 200);
   assert.equal(await Ledger.countDocuments({ withdrawalId: rejectedId, source: 'WITHDRAWAL_REVERSAL' }), 1);
   assert.equal(await WithdrawalEvent.countDocuments({ withdrawalId: rejectedId, to: 'REJECTED' }), 1);
-  console.log('PASS mobile: no viewport overflow, invalid UPI, lost receipt recovery, rejection and single refund');
+  console.log('PASS mobile: no viewport overflow, invalid UPI, lost receipt recovery after re-sign-in, rejection and single refund');
+
+  const cancelledId = await submit(mobileOwner);
+  await queueItem(desk, cancelledId).getByRole('button', { name: 'Start processing' }).click();
+  await queueItem(desk, cancelledId).getByRole('button', { name: 'Confirm', exact: true }).click();
+  await desk.getByText('Withdrawal marked processing.').waitFor();
+  await desk.getByLabel('Queue status').selectOption('PROCESSING');
+  const cancellation = queueItem(desk, cancelledId);
+  await cancellation.getByRole('button', { name: 'Cancel withdrawal', exact: true }).click();
+  await cancellation.getByLabel('Reason').fill('Synthetic cancellation browser check');
+  await cancellation.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await desk.getByText('Withdrawal cancelled. Wallet credits refunded.', { exact: true }).waitFor();
+  await mobileOwner.goto('/wallet');
+  await mobileOwner.getByRole('row').filter({ hasText: /UPI redemption.*cancelled/s }).waitFor();
+  assert.match(await mobileOwner.locator('.balance-value').innerText(), /25,000/);
+  assert.equal(await Ledger.countDocuments({ withdrawalId: cancelledId, source: 'WITHDRAWAL_REVERSAL' }), 1);
+  console.log('PASS cancellation: processing withdrawal cancelled in reviewer UI, one refund and reconciled balance');
+
+  await mobileOwner.getByRole('link', { name: 'Withdraw', exact: true }).click();
+  await mobileOwner.getByLabel('Payout amount').selectOption('upi_10');
+  await mobileOwner.getByRole('button', { name: 'Use sample UPI ID' }).click();
+  await mobileOwner.getByRole('button', { name: 'Review withdrawal', exact: true }).click();
+  await mobileOwner.route('**/api/withdrawals', route => route.abort(), { times: 1 });
+  await mobileOwner.getByRole('button', { name: 'Confirm withdrawal', exact: true }).click();
+  await mobileOwner.getByRole('alert').filter({ hasText: 'Check your receipt' }).waitFor();
+  const otherTab = await wallet(mobile);
+  await otherTab.getByRole('link', { name: 'Withdraw', exact: true }).click();
+  await otherTab.getByRole('button', { name: 'Check receipt' }).click();
+  await otherTab.getByRole('alert').filter({ hasText: 'No receipt yet' }).waitFor();
+  await otherTab.getByRole('button', { name: 'Close unresolved attempt' }).click();
+  await mobileOwner.getByRole('button', { name: 'Close unresolved attempt' }).waitFor({ state: 'hidden' });
+  await otherTab.goto('/wallet');
+  assert.match(await otherTab.locator('.balance-value').innerText(), /25,000/);
+  console.log('PASS recovery: a second tab safely closed an uncommitted attempt without a debit');
 } finally {
   await browser?.close();
   if (server) await new Promise(resolve => server.close(resolve));

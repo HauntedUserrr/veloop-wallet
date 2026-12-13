@@ -1,6 +1,6 @@
-import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
+import { createCipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import mongoose from 'mongoose';
-import { Ledger, PayoutOption, Wallet, Withdrawal, WithdrawalEvent } from './models.js';
+import { Ledger, PayoutOption, RetiredWithdrawal, User, Wallet, Withdrawal, WithdrawalEvent } from './models.js';
 
 export class PayoutError extends Error {
   constructor(status, code, message) {
@@ -64,24 +64,35 @@ export function withdrawalView(record) {
     ledgerId: String(ledgerId), refundLedgerId, rejectionReason, createdAt, updatedAt };
 }
 
-function existingWithdrawal(record, fingerprint) {
-  if (record.requestFingerprint !== fingerprint) {
+function fingerprintFor(quote, key, version) {
+  const signingKey = version ? hkdfSync('sha256', key, '', 'veloop-withdrawal-fingerprint', 32) : key;
+  return createHmac('sha256', signingKey).update(JSON.stringify(quote)).digest('hex');
+}
+
+function existingWithdrawal(record, quote, keys) {
+  const version = record.payoutKeyVersion;
+  const previousVersion = version ?? 'legacy';
+  const previousKey = Object.hasOwn(keys.previous, previousVersion) ? keys.previous[previousVersion] : undefined;
+  const key = version === keys.version ? keys.current
+    : previousKey ?? (!version && keys.version === 'v1' ? keys.current : undefined);
+  if (!key) throw new PayoutError(503, 'PAYOUT_KEY_UNAVAILABLE', 'The original payout key is temporarily unavailable.');
+  if (record.requestFingerprint !== fingerprintFor(quote, key, version)) {
     throw new PayoutError(409, 'IDEMPOTENCY_CONFLICT', 'This request key already belongs to another withdrawal.');
   }
   return { withdrawal: withdrawalView(record), replayed: true };
 }
 
-export async function submitWithdrawal(userId, body, idempotencyKey, encryptionKey) {
+export async function submitWithdrawal(userId, body, idempotencyKey, keys) {
   const { optionId, upiId, quotedCost, quotedAmountPaise } = requestDetails(body, idempotencyKey);
   const quote = ['withdrawal', optionId, upiId, quotedCost ?? null];
   if (quotedAmountPaise !== undefined) quote.push(quotedAmountPaise);
-  const fingerprint = createHmac('sha256', encryptionKey).update(JSON.stringify(quote)).digest('hex');
+  const fingerprint = fingerprintFor(quote, keys.current, keys.version);
   const ownerAndKey = { userId, idempotencyKey };
 
   try {
     return await mongoose.connection.transaction(async session => {
-      const previous = await Withdrawal.findOne(ownerAndKey).select('+requestFingerprint').session(session);
-      if (previous) return existingWithdrawal(previous, fingerprint);
+      const previous = await Withdrawal.findOne(ownerAndKey).select('+requestFingerprint +payoutKeyVersion').session(session);
+      if (previous) return existingWithdrawal(previous, quote, keys);
 
       const option = await PayoutOption.findOne({ _id: optionId, method: 'upi', active: true }).session(session);
       if (!option) throw new PayoutError(422, 'OPTION_UNAVAILABLE', 'This payout option is unavailable.');
@@ -104,6 +115,13 @@ export async function submitWithdrawal(userId, body, idempotencyKey, encryptionK
         throw new PayoutError(409, 'INSUFFICIENT_BALANCE', 'Your wallet has insufficient credits for this payout.');
       }
 
+      if (await RetiredWithdrawal.exists(ownerAndKey).session(session)) {
+        throw new PayoutError(409, 'WITHDRAWAL_ATTEMPT_RETIRED', 'This withdrawal attempt was closed.');
+      }
+      const active = await Withdrawal.findOne({ userId, status: { $in: ['PENDING', 'PROCESSING'] } })
+        .select('_id').session(session).lean();
+      if (active) throw new PayoutError(409, 'WITHDRAWAL_IN_PROGRESS', 'Review your existing withdrawal before submitting another.');
+
       const id = new mongoose.Types.ObjectId();
       const balanceBefore = before.balances[currency];
       const [entry] = await Ledger.create([{
@@ -113,7 +131,7 @@ export async function submitWithdrawal(userId, body, idempotencyKey, encryptionK
       }], { session });
       const [withdrawal] = await Withdrawal.create([{
         _id: id, ...ownerAndKey, optionId, method, currency, cost, amountPaise,
-        encryptedDestination: encryptDestination(upiId, encryptionKey, id),
+        encryptedDestination: encryptDestination(upiId, keys.current, id), payoutKeyVersion: keys.version,
         requestFingerprint: fingerprint, ledgerId: entry._id, status: 'PENDING',
       }], { session });
       await WithdrawalEvent.create([{ withdrawalId: id, actor: userId, to: 'PENDING' }], { session });
@@ -121,11 +139,23 @@ export async function submitWithdrawal(userId, body, idempotencyKey, encryptionK
     }, { writeConcern: { w: 'majority' } });
   } catch (error) {
     if (error.code === 11000) {
-      const previous = await Withdrawal.findOne(ownerAndKey).select('+requestFingerprint');
-      if (previous) return existingWithdrawal(previous, fingerprint);
+      const previous = await Withdrawal.findOne(ownerAndKey).select('+requestFingerprint +payoutKeyVersion');
+      if (previous) return existingWithdrawal(previous, quote, keys);
     }
     throw error;
   }
+}
+
+export function retireWithdrawalAttempt(userId, idempotencyKey) {
+  return mongoose.connection.transaction(async session => {
+    const locked = await Wallet.updateOne({ _id: userId }, { $inc: { withdrawalFence: 1 } }, { session });
+    if (!locked.matchedCount) throw new PayoutError(404, 'WALLET_NOT_FOUND', 'Wallet not found.');
+    const identity = { userId, idempotencyKey };
+    const existing = await Withdrawal.findOne(identity).session(session).lean();
+    if (existing) return { withdrawal: withdrawalView(existing) };
+    await RetiredWithdrawal.updateOne(identity, { $setOnInsert: identity }, { upsert: true, session });
+    return { retired: true };
+  }, { writeConcern: { w: 'majority' } });
 }
 
 const reviewTransitions = {
@@ -133,7 +163,7 @@ const reviewTransitions = {
   PROCESSING: ['APPROVED', 'REJECTED', 'CANCELLED'],
 };
 
-export async function reviewWithdrawal(id, body, actor) {
+export async function reviewWithdrawal(id, body, actor, ownerId) {
   const { status, reason } = body ?? {};
   const refund = status === 'REJECTED' || status === 'CANCELLED';
   if (!body || typeof body !== 'object' || Array.isArray(body)
@@ -143,10 +173,13 @@ export async function reviewWithdrawal(id, body, actor) {
     throw new PayoutError(422, 'INVALID_REVIEW', 'Provide a valid status and a reason for rejection or cancellation.');
   }
   return mongoose.connection.transaction(async session => {
-    const withdrawal = await Withdrawal.findById(id).session(session);
-    if (!withdrawal) throw new PayoutError(404, 'WITHDRAWAL_NOT_FOUND', 'Withdrawal not found.');
+    const withdrawal = await Withdrawal.findOne({ _id: id, ...(ownerId && { userId: ownerId }) }).session(session);
+    if (!withdrawal || !await User.exists({ _id: withdrawal.userId, demo: true }).session(session)) {
+      throw new PayoutError(404, 'WITHDRAWAL_NOT_FOUND', 'Withdrawal not found.');
+    }
     if (withdrawal.status === status) return withdrawalView(withdrawal);
-    if (!reviewTransitions[withdrawal.status]?.includes(status)) {
+    if ((ownerId && (status !== 'CANCELLED' || withdrawal.status !== 'PENDING')) ||
+        !reviewTransitions[withdrawal.status]?.includes(status)) {
       throw new PayoutError(409, 'INVALID_TRANSITION', 'The withdrawal cannot move to this status.');
     }
 
@@ -163,7 +196,7 @@ export async function reviewWithdrawal(id, body, actor) {
       const [entry] = await Ledger.create([{
         userId, withdrawalId: id, currency, type: 'CREDIT', amount: cost,
         balanceBefore: before.balances[currency], balanceAfter: before.balances[currency] + cost,
-        source: 'WITHDRAWAL_REVERSAL', description: 'Withdrawal refund',
+        source: 'WITHDRAWAL_REVERSAL', description: 'Withdrawal refund', actor,
       }], { session });
       withdrawal.refundLedgerId = entry._id;
       withdrawal.rejectionReason = reason.trim();

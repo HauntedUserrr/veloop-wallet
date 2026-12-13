@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Admin } from './admin.jsx';
 import { amount, api, cost, count, currencies, formatDate, saved, useResource } from './api.js';
@@ -25,23 +25,21 @@ function Wallet({ session, onExit }) {
   const query = new URLSearchParams({ limit: 8 });
   if (currency) query.set('currency', currency);
   if (cursors.at(-1)) query.set('after', cursors.at(-1));
-  const wallet = useResource('/wallet', session.token, revision, true);
-  const history = useResource('/wallet/transactions?' + query, session.token, revision, true);
-  if (wallet.error?.status === 401 || history.error?.status === 401) return <SessionExpired onExit={onExit} />;
+  const snapshot = useResource('/wallet/snapshot?' + query, session.token, revision, true);
+  const history = { ...snapshot, data: snapshot.data?.history };
+  if (snapshot.error?.status === 401) return <SessionExpired onExit={onExit} />;
   return <>
     <div className="page-head"><div><h1>Wallet overview</h1><p>View your rewards balances and transaction activity.</p></div>
-      <button onClick={() => setRevision(value => value + 1)} disabled={wallet.loading || history.loading}>Refresh</button></div>
-    {wallet.error && <Notice error>{wallet.error.message}</Notice>}
-    {wallet.loading && !wallet.data && <Notice>Loading wallet…</Notice>}
-    {wallet.data &&
+      <button onClick={() => setRevision(value => value + 1)} disabled={snapshot.loading}>Refresh</button></div>
+    {snapshot.data &&
       <div className="wallet-grid">
         <section className="balance-card" aria-labelledby="available">
           <h2 id="available">Available balance</h2>
-          <p className="balance-value">{count.format(wallet.data.wallet.balances.ves)} <span>VEs</span></p>
+          <p className="balance-value">{count.format(snapshot.data.wallet.balances.ves)} <span>VEs</span></p>
           <a className="button primary" href="/payout">Withdraw rewards <span aria-hidden="true">→</span></a>
         </section>
         <section className="panel other-balances"><h2>Reward balances</h2>
-          <dl>{Object.entries(wallet.data.wallet.balances).filter(([code]) => code !== 'ves').map(([code, balance]) =>
+          <dl>{Object.entries(snapshot.data.wallet.balances).filter(([code]) => code !== 'ves').map(([code, balance]) =>
             <div key={code}><dt>{currencies[code]}</dt><dd>{count.format(balance)}</dd></div>)}</dl>
         </section>
       </div>}
@@ -71,7 +69,12 @@ function Payout({ session, onExit }) {
   const [upiId, setUpiId] = useState('');
   const [confirmation, setConfirmation] = useState(null);
   const storageKey = pendingKey + ':' + session.user.id;
-  const [pending, setPending] = useState(() => saved(storageKey));
+  const [pending, setPending] = useState(() => saved(storageKey, localStorage) ?? saved(storageKey));
+  useEffect(() => {
+    const sync = event => { if (event.key === storageKey) setPending(saved(storageKey, localStorage)); };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, [storageKey]);
   const [receipt, setReceipt] = useState(null);
   const [failure, setFailure] = useState('');
   const [destinationError, setDestinationError] = useState('');
@@ -88,6 +91,7 @@ function Payout({ session, onExit }) {
   const refresh = () => setRevision(value => value + 1);
 
   function finish(withdrawal) {
+    localStorage.removeItem(storageKey);
     sessionStorage.removeItem(storageKey);
     setPending(null);
     setConfirmation(null);
@@ -118,11 +122,42 @@ function Payout({ session, onExit }) {
     });
   }
 
-  function submit() {
-    const attempt = pending ?? { key: crypto.randomUUID(), option: confirmation.option };
+  function retirePending() {
     perform(async () => {
       try {
-        sessionStorage.setItem(storageKey, JSON.stringify(attempt));
+        const result = await api('/withdrawals/attempt/retire', session.token, { method: 'POST', key: pending.key });
+        if (result.withdrawal) { finish(result.withdrawal); return; }
+        localStorage.removeItem(storageKey);
+        sessionStorage.removeItem(storageKey);
+        setPending(null);
+        setConfirmation(null);
+        refresh();
+      } catch (error) { setFailure(error.message); }
+    });
+  }
+
+  function cancelWithdrawal(id) {
+    perform(async () => {
+      try {
+        const { withdrawal } = await api('/withdrawals/' + id + '/cancel', session.token, { method: 'POST' });
+        setReceipt(withdrawal);
+        refresh();
+      } catch (error) { setFailure(error.message); refresh(); }
+    });
+  }
+
+  function submit() {
+    const send = async () => {
+      const shared = saved(storageKey, localStorage);
+      if ((shared && shared.key !== pending?.key) || (pending && confirmation.option.id !== pending.option.id)) {
+        setPending(shared ?? pending);
+        setConfirmation(null);
+        setFailure('Another tab has an unresolved withdrawal. Check its receipt before continuing.');
+        return;
+      }
+      const attempt = pending ?? { key: crypto.randomUUID(), option: confirmation.option };
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(attempt));
         const { withdrawal } = await api('/withdrawals', session.token, {
           method: 'POST', key: attempt.key,
           body: {
@@ -134,6 +169,7 @@ function Payout({ session, onExit }) {
       } catch (error) {
         if (pending || !error.status || error.status >= 500) setPending(attempt);
         else {
+          if (saved(storageKey, localStorage)?.key === attempt.key) localStorage.removeItem(storageKey);
           sessionStorage.removeItem(storageKey);
           if ([409, 422].includes(error.status)) refresh();
         }
@@ -142,7 +178,8 @@ function Payout({ session, onExit }) {
           : error.message);
         setConfirmation(null);
       }
-    });
+    };
+    perform(() => navigator.locks ? navigator.locks.request(storageKey, send) : send());
   }
 
   function confirm(event) {
@@ -168,7 +205,8 @@ function Payout({ session, onExit }) {
     {(snapshot.error || catalog.error) && <Notice error>{(snapshot.error ?? catalog.error).message}</Notice>}
     {(snapshot.loading || catalog.loading) && <Notice>Refreshing the wallet and payout options…</Notice>}
     {currentReceipt && <Notice>{amount(currentReceipt)} withdrawal · {currentReceipt.status.toLowerCase()} · <code>{currentReceipt.id}</code></Notice>}
-    {pending && <Notice>Confirmation is still unavailable. <button onClick={checkStatus} disabled={busy}>Check receipt</button></Notice>}
+    {pending && <Notice>Confirmation is still unavailable. <button onClick={checkStatus} disabled={busy}>Check receipt</button>{' '}
+      <button onClick={retirePending} disabled={busy}>Close unresolved attempt</button></Notice>}
     <div className="payout-grid">
       <section className="panel">
         <h2>UPI withdrawal</h2>
@@ -212,7 +250,9 @@ function Payout({ session, onExit }) {
               <small>Reference <code>{item.id}</code></small>
               {item.refundLedgerId && <small>Refunded · <code>{item.refundLedgerId}</code></small>}
               {item.rejectionReason && <small>{item.rejectionReason}</small>}</div>
-            <Status value={item.status} />
+            <div className="row-actions"><Status value={item.status} />
+              {item.status === 'PENDING' && <button disabled={busy} onClick={() => cancelWithdrawal(item.id)}>Cancel pending withdrawal</button>}
+            </div>
           </li>)}</ul> : <p className="empty">No withdrawals yet.</p>)}
       </section>
     </div>
@@ -223,6 +263,8 @@ function App() {
   const [session, setSession] = useState(() => saved(sessionKey));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [inviteRequired, setInviteRequired] = useState(false);
+  const [invite, setInvite] = useState('');
   const lock = useRef(false);
 
   async function startDemo() {
@@ -237,14 +279,28 @@ function App() {
         demoKey = crypto.randomUUID();
         localStorage.setItem(demoKeyName, demoKey);
       }
-      const user = await api('/auth/demo', null, { method: 'POST', key: demoKey });
+      const user = await api('/auth/demo', null, { method: 'POST', key: demoKey, invite: invite.trim() });
       sessionStorage.setItem(sessionKey, JSON.stringify(user));
       setSession(user);
-    } catch (failure) { setError(failure.message); }
+      setInvite('');
+      setInviteRequired(false);
+    } catch (failure) {
+      if (failure.code === 'DEMO_INVITE_REQUIRED') setInviteRequired(true);
+      if (failure.code === 'DEMO_KEY_EXPIRED') localStorage.removeItem('veloop-rebuild-demo-key');
+      setError(failure.message);
+    }
     finally { lock.current = false; setBusy(false); }
   }
 
-  function endDemo() {
+  async function endDemo() {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError('');
+    try { await api('/wallet/session/end', session.token, { method: 'POST' }); }
+    catch (failure) {
+      if (failure.status !== 401) { setError(failure.message); return; }
+    } finally { lock.current = false; setBusy(false); }
     sessionStorage.removeItem(sessionKey);
     setSession(null);
   }
@@ -258,16 +314,19 @@ function App() {
         <a href="/payout" aria-current={route === '/payout' ? 'page' : undefined}><span aria-hidden="true">↗</span> Withdraw</a>
         <a href="/admin" aria-current={route === '/admin' ? 'page' : undefined}><span aria-hidden="true">⌘</span> Reviewer</a>
       </nav>
-      {session && route !== '/admin' && <button className="end-demo" onClick={endDemo}>End demo</button>}
+      {session && route !== '/admin' && <button className="end-demo" disabled={busy} onClick={endDemo}>End demo</button>}
     </div></header>
     <main id="main" className="shell" tabIndex={-1}>
+      {session && error && <Notice error>{error}</Notice>}
       {route === '/admin' ? <Admin /> : session ? route === '/payout' ? <Payout session={session} onExit={endDemo} /> : <Wallet session={session} onExit={endDemo} /> :
         <section className="welcome">
           <div className="welcome-content">
             <p className="eyebrow">Demo workspace</p>
             <h1>Rewards wallet</h1>
             <p className="welcome-copy">Manage your reward balances, explore your ledger, and test a UPI withdrawal with demo credits.</p>
-            <button className="primary" disabled={busy} onClick={startDemo}>{busy ? 'Opening wallet…' : 'Start demo'} <span aria-hidden="true">↗</span></button>
+            {inviteRequired && <label>Demo invitation code<input type="password" value={invite}
+              maxLength={256} onChange={event => setInvite(event.target.value)} /></label>}
+            <button className="primary" disabled={busy || (inviteRequired && !invite.trim())} onClick={startDemo}>{busy ? 'Opening wallet…' : 'Start demo'} <span aria-hidden="true">↗</span></button>
             {busy && <p role="status">Connecting to the wallet API…</p>}
             {error && <Notice error>{error}</Notice>}
           </div>

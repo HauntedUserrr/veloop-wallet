@@ -13,9 +13,17 @@ const openingCredits = [
   ['spins', 3, 'BONUS', 'Opening spins'],
 ];
 
-export async function createDemoWallet(demoKeyHash, dailyLimit) {
-  const existing = await User.findOne({ demoKeyHash, demo: true }).select('name').lean();
-  if (existing) return { user: { id: String(existing._id), name: existing.name }, created: false };
+function returningDemo(user) {
+  if (!user.createdAt || Date.now() - user.createdAt.getTime() >= 7 * 24 * 60 * 60 * 1000) {
+    throw new PayoutError(410, 'DEMO_KEY_EXPIRED', 'This demo wallet has expired. Start a fresh demo to continue.');
+  }
+  return { user: { id: String(user._id), name: user.name }, created: false };
+}
+
+export async function createDemoWallet(demoKeyHash, dailyLimit, mayCreate = true) {
+  const existing = await User.findOne({ demoKeyHash, demo: true }).select('name createdAt').lean();
+  if (existing) return returningDemo(existing);
+  if (!mayCreate) throw new PayoutError(403, 'DEMO_INVITE_REQUIRED', 'Enter a demo invitation code to open a wallet.');
 
   const day = new Date().toISOString().slice(0, 10);
   try {
@@ -25,8 +33,8 @@ export async function createDemoWallet(demoKeyHash, dailyLimit) {
   }
 
   return mongoose.connection.transaction(async session => {
-    const returning = await User.findOne({ demoKeyHash, demo: true }).select('name').session(session).lean();
-    if (returning) return { user: { id: String(returning._id), name: returning.name }, created: false };
+    const returning = await User.findOne({ demoKeyHash, demo: true }).select('name createdAt').session(session).lean();
+    if (returning) return returningDemo(returning);
 
     const budget = await DemoBudget.updateOne({ _id: day, issued: { $lt: dailyLimit } },
       { $inc: { issued: 1 } }, { session });
@@ -49,9 +57,9 @@ export async function createDemoWallet(demoKeyHash, dailyLimit) {
     return { user: { id: String(user._id), name: user.name }, created: true };
   }, { writeConcern: { w: 'majority' } }).catch(async error => {
     if (error.code !== 11000 || !error.keyPattern?.demoKeyHash) throw error;
-    const winner = await User.findOne({ demoKeyHash, demo: true }).select('name').lean();
+    const winner = await User.findOne({ demoKeyHash, demo: true }).select('name createdAt').lean();
     if (!winner) throw error;
-    return { user: { id: String(winner._id), name: winner.name }, created: false };
+    return returningDemo(winner);
   });
 }
 
