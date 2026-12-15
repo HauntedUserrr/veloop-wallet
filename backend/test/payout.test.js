@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { reconcileWallet } from '../src/ledger-reconciliation.js';
 import { connectDatabase, Ledger, PayoutOption, Wallet, Withdrawal, WithdrawalEvent } from '../src/models.js';
 import { seedPayoutOptions } from '../src/payout.js';
 
@@ -433,6 +434,7 @@ test('covers every supported review transition, terminal replays and ledger reco
     const send = () => instance.post(path).auth(owner.token, { type: 'bearer' })
       .set('Idempotency-Key', key).send(details);
     const { body: { withdrawal } } = await send().expect(201);
+    assert.equal((await reconcileWallet(owner.user.id)).consistent, true);
     const review = next => instance.patch('/api/admin/withdrawals/' + withdrawal.id)
       .auth(token, { type: 'bearer' })
       .send({ status: next, ...(['REJECTED', 'CANCELLED'].includes(next) && { reason: 'Synthetic state transition' }) });
@@ -441,6 +443,7 @@ test('covers every supported review transition, terminal replays and ledger reco
       await review('APPROVED').expect(409);
       await review('PROCESSING').expect(200);
       await review('PROCESSING').expect(200);
+      assert.equal((await reconcileWallet(owner.user.id)).consistent, true);
       assert.equal(await WithdrawalEvent.countDocuments({ withdrawalId: withdrawal.id, to: 'PROCESSING' }), 1);
     }
 
@@ -466,6 +469,7 @@ test('covers every supported review transition, terminal replays and ledger reco
     const net = entries.reduce((sum, entry) => sum + (entry.type === 'DEBIT' ? -entry.amount : entry.amount), 0);
     assert.equal(net, await balance(owner));
     assert.equal(net, status === 'APPROVED' ? 5500 : 25000);
+    assert.deepEqual(await reconcileWallet(owner.user.id), { found: true, consistent: true, issues: [] });
   }
 });
 
@@ -487,6 +491,7 @@ test('rolls back a refund on audit write failure and the database rejects a dupl
     assert.equal((await Withdrawal.findById(withdrawal.id)).status, 'PENDING');
     assert.equal(await Ledger.countDocuments(query), 0);
     assert.equal(await WithdrawalEvent.countDocuments({ withdrawalId: withdrawal.id, to: 'REJECTED' }), 0);
+    assert.equal((await reconcileWallet(owner.user.id)).consistent, true);
   } finally {
     failAudit.mock.restore();
   }
@@ -496,6 +501,57 @@ test('rolls back a refund on audit write failure and the database rejects a dupl
   await assert.rejects(Ledger.create(duplicate), { code: 11000 });
   assert.equal(await Ledger.countDocuments(query), 1);
   assert.equal(await balance(owner), 25000);
+  assert.equal((await reconcileWallet(owner.user.id)).consistent, true);
+});
+
+test('reconciles a refund and a replayed adjustment during concurrent writes', async () => {
+  const instance = request(createApp({
+    jwtSecret: randomBytes(32).toString('hex'), payoutKey, reviewerToken, demoEnabled: true,
+  }));
+  const { body: owner } = await instance.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
+  const token = await reviewerSession(instance);
+  const { body: { withdrawal } } = await instance.post('/api/withdrawals').auth(owner.token, { type: 'bearer' })
+    .set('Idempotency-Key', randomUUID()).send(details).expect(201);
+  const adjustmentId = randomUUID();
+  const adjust = () => instance.post('/api/admin/wallet/' + owner.user.id + '/adjustments').auth(token, { type: 'bearer' })
+    .send({ adjustmentId, currency: 'ves', type: 'CREDIT', amount: 300, description: 'Concurrent QA credit' });
+  const reject = () => instance.patch('/api/admin/withdrawals/' + withdrawal.id).auth(token, { type: 'bearer' })
+    .send({ status: 'REJECTED', reason: 'Concurrent QA refund' });
+  const results = await Promise.all([adjust(), adjust(), reject().expect(200), reject().expect(200),
+    ...Array.from({ length: 4 }, () => reconcileWallet(owner.user.id))]);
+
+  assert.deepEqual(results.slice(0, 2).map(response => response.status).sort(), [200, 201]);
+  assert.ok(results.slice(4).every(report => report.consistent));
+  assert.equal(await balance(owner), 25300);
+  assert.equal(await Ledger.countDocuments({ userId: owner.user.id, adjustmentId }), 1);
+  assert.equal(await Ledger.countDocuments({ withdrawalId: withdrawal.id, source: 'WITHDRAWAL_REVERSAL' }), 1);
+  assert.equal((await reconcileWallet(owner.user.id)).consistent, true);
+});
+
+test('reports balance drift and a broken refund link without modifying the wallet or ledger', async () => {
+  const instance = request(createApp({
+    jwtSecret: randomBytes(32).toString('hex'), payoutKey, reviewerToken, demoEnabled: true,
+  }));
+  const { body: owner } = await instance.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
+  const token = await reviewerSession(instance);
+  const { body: { withdrawal } } = await instance.post('/api/withdrawals').auth(owner.token, { type: 'bearer' })
+    .set('Idempotency-Key', randomUUID()).send(details).expect(201);
+  await instance.patch('/api/admin/withdrawals/' + withdrawal.id).auth(token, { type: 'bearer' })
+    .send({ status: 'REJECTED', reason: 'Synthetic reconciliation check' }).expect(200);
+  await Wallet.updateOne({ _id: owner.user.id }, { $inc: { 'balances.gems': 1 } });
+  await Withdrawal.updateOne({ _id: withdrawal.id }, { $unset: { refundLedgerId: 1 } });
+
+  assert.deepEqual(await reconcileWallet(owner.user.id), {
+    found: true,
+    consistent: false,
+    issues: [
+      { code: 'BALANCE_MISMATCH', currency: 'gems', balance: 101, ledgerTotal: '100' },
+      { code: 'WITHDRAWAL_REFUND_MISMATCH', withdrawalId: withdrawal.id },
+    ],
+  });
+  assert.equal((await Wallet.findById(owner.user.id)).balances.gems, 101);
+  assert.equal((await Withdrawal.findById(withdrawal.id)).refundLedgerId, undefined);
+  assert.equal(await Ledger.countDocuments({ withdrawalId: withdrawal.id, source: 'WITHDRAWAL_REVERSAL' }), 1);
 });
 
 test('applies current reviewer permissions even to an existing signed session', async () => {

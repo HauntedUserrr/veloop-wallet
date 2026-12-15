@@ -7,53 +7,55 @@
 > node --test
 
 Withdrawal refund index preflight passed.
-✔ uses the database catalog for available options and preserves configured values on reseed (3912.3155ms)
-✔ creates the pending withdrawal, linked debit and new balance together (122.8033ms)
-✔ deducts once for concurrent retries and rejects changed details under the same key (168.7321ms)
-✔ prevents overspending from separate concurrent withdrawals (137.0223ms)
-✔ rejects overridden prices, stale quotes, invalid destinations and missing keys (153.2854ms)
-✔ requires reviewer access and refunds a rejected withdrawal exactly once (286.0843ms)
-✔ approves a processing withdrawal without returning the debit (213.9555ms)
-✔ keeps withdrawal records and their destinations private (200.8156ms)
+✔ uses the database catalog for available options and preserves configured values on reseed (2775.7634ms)
+✔ creates the pending withdrawal, linked debit and new balance together (96.4481ms)
+✔ deducts once for concurrent retries and rejects changed details under the same key (100.4632ms)
+✔ prevents overspending from separate concurrent withdrawals (84.1365ms)
+✔ rejects overridden prices, stale quotes, invalid destinations and missing keys (92.3425ms)
+✔ requires reviewer access and refunds a rejected withdrawal exactly once (139.8614ms)
+✔ approves a processing withdrawal without returning the debit (122.0939ms)
+✔ keeps withdrawal records and their destinations private (122.8977ms)
 API request failed Error undefined
-✔ rolls back the balance and ledger when saving the pending request fails (87.2322ms)
-✔ checks both quote values and recovers the original receipt by key (177.7805ms)
-✔ restricts adjustments to the reviewer and records a credit and debit once (282.1354ms)
-✔ returns CORS headers only for the configured frontend (25.5923ms)
-✔ reviewer sessions authorize dashboard reads and an atomic refund without exposing UPI data (433.6921ms)
-✔ requires a short-lived reviewer session, throttles failed logins and audits the configured reviewer ID (262.7974ms)
-✔ serializes duplicate approvals and competing terminal decisions and reconciles the ledger (418.9895ms)
-✔ rejects fractional, unsafe, and negative adjustments and reserves room for a pending refund (283.1429ms)
-✔ enforces reviewer roles, audits decisions, and reconciles all five currency balances (629.331ms)
-✔ covers every supported review transition, terminal replays and ledger reconciliation (1299.5678ms)
+✔ rolls back the balance and ledger when saving the pending request fails (64.7894ms)
+✔ checks both quote values and recovers the original receipt by key (144.1948ms)
+✔ restricts adjustments to the reviewer and records a credit and debit once (180.7632ms)
+✔ returns CORS headers only for the configured frontend (18.5353ms)
+✔ reviewer sessions authorize dashboard reads and an atomic refund without exposing UPI data (418.8006ms)
+✔ requires a short-lived reviewer session, throttles failed logins and audits the configured reviewer ID (250.506ms)
+✔ serializes duplicate approvals and competing terminal decisions and reconciles the ledger (333.8224ms)
+✔ rejects fractional, unsafe, and negative adjustments and reserves room for a pending refund (249.1674ms)
+✔ enforces reviewer roles, audits decisions, and reconciles all five currency balances (488.114ms)
+✔ covers every supported review transition, terminal replays and ledger reconciliation (1277.5705ms)
 API request failed Error undefined
-✔ rolls back a refund on audit write failure and the database rejects a duplicate credit (182.5987ms)
-✔ applies current reviewer permissions even to an existing signed session (149.9959ms)
-✔ rejects competing withdrawal keys while a withdrawal is open and supports safe owner cancellation (370.8592ms)
-✔ serializes retirement with a racing submission and recovers the original receipt if it committed (149.5411ms)
-✔ replays a prior withdrawal after key rotation and limits a reviewer to assigned wallets (287.6122ms)
-✔ builds a test-only UPI request with a stable provider idempotency key (103.8754ms)
-✔ rejects live keys, bad payouts and ambiguous or mismatched provider responses (4.2861ms)
+✔ rolls back a refund on audit write failure and the database rejects a duplicate credit (188.5162ms)
+✔ reconciles a refund and a replayed adjustment during concurrent writes (207.5561ms)
+✔ reports balance drift and a broken refund link without modifying the wallet or ledger (140.3913ms)
+✔ applies current reviewer permissions even to an existing signed session (136.2582ms)
+✔ rejects competing withdrawal keys while a withdrawal is open and supports safe owner cancellation (279.0257ms)
+✔ serializes retirement with a racing submission and recovers the original receipt if it committed (101.8813ms)
+✔ replays a prior withdrawal after key rotation and limits a reviewer to assigned wallets (186.1446ms)
+✔ builds a test-only UPI request with a stable provider idempotency key (82.0948ms)
+✔ rejects live keys, bad payouts and ambiguous or mismatched provider responses (3.9254ms)
 Withdrawal refund index preflight passed.
-✔ creates the wallet from its opening ledger entries (3748.3198ms)
-✔ rejects wallet and ledger reads without a valid token (18.8141ms)
-✔ keeps each demo ledger scoped to its signed-in owner (137.2892ms)
-✔ paginates without duplicating entries and validates page limits (127.3194ms)
+✔ creates the wallet from its opening ledger entries (2745.7598ms)
+✔ rejects wallet and ledger reads without a valid token (9.0143ms)
+✔ keeps each demo ledger scoped to its signed-in owner (80.7044ms)
+✔ paginates without duplicating entries and validates page limits (87.448ms)
 API request failed Error undefined
-✔ a ledger write failure rolls back the demo user and wallet (57.9529ms)
-✔ demo sign-in can be disabled (12.073ms)
-✔ reopens the same demo wallet under concurrent sign-ins without granting credits twice (103.8588ms)
-✔ enforces one shared daily issuance budget across app instances and permits re-entry (99.5385ms)
-✔ requires a correctly scoped, expiring JWT for a demo wallet (194.4878ms)
-✔ paginates a currency ledger by cursor without duplicates when new entries arrive (251.6511ms)
-✔ revokes a demo session on sign-out and prevents an expired demo key from minting a new token (130.1963ms)
-✔ shares demo throttling across app instances through MongoDB (290.1415ms)
-✔ requires the configured invitation for new demo wallets but lets existing wallets re-open (75.9503ms)
-ℹ tests 38
+✔ a ledger write failure rolls back the demo user and wallet (33.2722ms)
+✔ demo sign-in can be disabled (5.3728ms)
+✔ reopens the same demo wallet under concurrent sign-ins without granting credits twice (98.3402ms)
+✔ enforces one shared daily issuance budget across app instances and permits re-entry (65.2815ms)
+✔ requires a correctly scoped, expiring JWT for a demo wallet (78.8335ms)
+✔ paginates a currency ledger by cursor without duplicates when new entries arrive (140.463ms)
+✔ revokes a demo session on sign-out and prevents an expired demo key from minting a new token (76.0973ms)
+✔ shares demo throttling across app instances through MongoDB (230.908ms)
+✔ requires the configured invitation for new demo wallets but lets existing wallets re-open (67.0642ms)
+ℹ tests 40
 ℹ suites 0
-ℹ pass 38
+ℹ pass 40
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 15894.5788
+ℹ duration_ms 15066.135

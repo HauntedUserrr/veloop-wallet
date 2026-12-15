@@ -23,6 +23,14 @@ See the [next review handoff](docs/NEXT_REVIEW.md) for currency support, permiss
 
 For the latest browser scenarios and release checks, see [the quality review](docs/QUALITY_REVIEW.md).
 
+For the review links, walkthrough, and verification evidence, see the [final submission](docs/FINAL_SUBMISSION.md).
+
+## Reconcile a wallet
+
+Set `RECONCILIATION_MONGO_URI` through your shell or secret manager using an operator account with read access to the target database. Then run `npm run reconcile:wallet -- <wallet-id>`. Use a MongoDB replica set or sharded cluster so the wallet, ledger and withdrawals are read from one snapshot during concurrent writes.
+
+The report checks all five balances against the exact ledger totals, validates each entry's arithmetic, and checks that each withdrawal has the expected linked debit and refund. The command performs no repairs and prints no payout destinations or credentials. It exits with `0` for a consistent wallet, `1` for an inconsistency or missing wallet, and `2` if the check could not complete. Run it on affected wallets when investigating a discrepancy or validating a restored database. Treat the output as internal because it contains record IDs and balances for affected currencies.
+
 ## Host the API
 
 Use a separate MongoDB Atlas database. On Render, use `npm ci --omit=dev` as the build command and `npm start` as the start command. Set `HOST=0.0.0.0`, the Atlas connection string, separate secret keys, and `DEMO_ENABLED=true` in the service environment. Use `/api/health` as its health check. Store `REVIEWER_CREDENTIALS` in the backend secret store and deliver each code privately to its assigned reviewer. The dashboard exchanges the code for a 20-minute token held in memory. Set `DEMO_DAILY_WALLET_LIMIT` to bound new wallets per day. Configure `TRUST_PROXY_HOPS` for the service’s verified proxy path.

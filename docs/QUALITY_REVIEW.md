@@ -5,13 +5,14 @@
 - The frontend uses a responsive wallet shell, a primary balance card, grouped reward balances, and a transaction ledger with readable statuses, cursor navigation, currency filters, and expandable references.
 - The withdrawal form validates the UPI field inline, states that the request is simulated, and keeps the request key through a lost response or demo re-sign-in. A user can check the receipt before retrying.
 - Reviewer actions depend on server-issued permissions. A forbidden action and an invalid session have different error codes, so the dashboard can distinguish lack of permission from a need to sign in again.
-- Run `npm test` for 38 backend cases and `npm run test:e2e` for the browser scenarios. The browser harness uses the built React site, Express, and an isolated MongoDB replica set. It uses Microsoft Edge on Windows when present, or Playwright Chromium. Install Chromium with `npx playwright install chromium` when needed.
+- Run `npm test` for 40 backend cases and `npm run test:e2e` for four browser scenarios. The browser harness uses the built React site, Express, and an isolated MongoDB replica set. It uses Microsoft Edge on Windows when present, or Playwright Chromium. Install Chromium with `npx playwright install chromium` when needed.
 - The browser scenarios cover desktop approval, audit attribution, observer denial, token rejection, history pagination, a mobile viewport, invalid UPI input, recovery after a committed response is lost, a rejection that refunds only once, and reviewer cancellation of a processing withdrawal. They use synthetic data and no hosted secrets. [Browser test output](BROWSER_TEST_RESULTS.txt).
 
 ## Additional final-review coverage
 
 - The API suite covers both initial review states, every supported final outcome, terminal replay, conflicting decisions, and ledger-to-wallet balance reconciliation. Reviewer permission downgrades apply to already-issued tokens.
 - An injected failure while writing a refund audit record verifies that the refund, balance and status roll back. A retry succeeds. MongoDB now independently enforces a single reversal ledger row per withdrawal.
+- The read-only wallet reconciliation check runs during concurrent refunds and balance adjustments, and after all supported withdrawal transitions. A separate test verifies that it reports both an incorrect currency balance and a broken refund reference without changing any records. [Operator command](../README.md#reconcile-a-wallet).
 - [Final backend test output](FINAL_BACKEND_TEST_RESULTS.txt) and [browser test output](BROWSER_TEST_RESULTS.txt) include the names of the executed checks. The error log beside the injected audit failure is expected.
 
 ## Hosted and live-payment gates
@@ -24,9 +25,9 @@
 | Recovery and monitoring | Verify secret rotation, configure alerts and backup retention, and rehearse restoring the database into an isolated environment. Reconcile restored balances against the ledger. |
 | Actual payouts | This project demonstrates simulated review outcomes. A real provider rollout needs the approved sandbox flow, signed webhook handling, reconciliation, and verification of failures and reversals before any live use. [Sandbox handoff](NEXT_REVIEW.md). |
 
-The public demo deployed from commit `d35ba65` was previously verified for gem filtering, approval, and duplicate rejection with one refund. This follow-up adds cancellation and rollback coverage using an isolated local database. The new refund index has not been applied to the hosted database.
+The public demo deployed from commit `51c9fa4` passed the hosted refund index startup preflight. Demo sign-in, the Gems filter and server-side sign-out were verified on that release. Live approval and rejection with one refund were previously verified on `d35ba65`. Automated withdrawal and reconciliation checks use an isolated database.
 
-[Public wallet](https://veloop-wallet-review.vercel.app/wallet) · [API health](https://veloop-wallet-api-ucil.onrender.com/api/health) · [Hosted deployment](https://dashboard.render.com/web/srv-dc2sgu59fdbs738jr0fg/deploys/dep-dcd4v9c0916s73bd7o1g)
+[Public wallet](https://veloop-wallet-review.vercel.app/wallet) · [API health](https://veloop-wallet-api-ucil.onrender.com/api/health) · [Hosted deployment](https://dashboard.render.com/web/srv-dc2sgu59fdbs738jr0fg/deploys/dep-dcf93brl550s738c8r0g)
 
 ## Loophole remediation and rollout
 

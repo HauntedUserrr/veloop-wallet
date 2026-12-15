@@ -27,11 +27,19 @@ The public app stays simulated. The adapter is a candidate for the VELoop team's
 
 Provider references. [Create a UPI payout to a VPA](https://razorpay.com/docs/api/x/payouts/create/vpa) · [Validate and test webhooks](https://razorpay.com/docs/webhooks/validate-test).
 
+## Inputs for the production integration
+
+| Requirement | Needed from VELOOP |
+| --- | --- |
+| Platform identity | The approved staging identity provider, its issuer and client/API settings, the stable account identifier, the claims or group mapping for reviewers, and test users for each role. Confirm the app origins and the session and revocation rules. |
+| Payouts | The approved payout provider and access to its test account, a synthetic payout destination, and a staging webhook setup. Confirm how the provider reports a failed or reversed payout before returning wallet credits. Provision credentials through the team secret store. |
+| Ledger operations | The owner of reconciliation alerts, the backup and restore procedure, and the policy for verifying and authorizing corrections. Use the [read-only reconciliation command](../README.md#reconcile-a-wallet) on affected wallets. |
+
 ## Evidence and links
 
 Run `npm ci`, `npm test`, and `npm run build` from the repository root. The suite includes the original 19 reported cases. Test-only provider fixtures are separate from the MongoDB integration tests.
 
-- [Original 19-case execution output](BASELINE_TEST_RESULTS.txt) · [Latest execution output](NEXT_REVIEW_TEST_RESULTS.txt)
+- [Original 19-case execution output](BASELINE_TEST_RESULTS.txt) · [Latest execution output](FINAL_BACKEND_TEST_RESULTS.txt)
 - [Wallet integration tests](../backend/test/wallet.test.js) · [Withdrawal and reviewer integration tests](../backend/test/payout.test.js) · [Sandbox client tests](../backend/test/razorpay-test.test.js)
 - [Repository](https://github.com/HauntedUserrr/veloop-wallet) · [Hosted wallet](https://veloop-wallet-review.vercel.app/wallet) · [Hosted withdrawals](https://veloop-wallet-review.vercel.app/payout) · [Hosted admin](https://veloop-wallet-review.vercel.app/admin) · [Hosted API health](https://veloop-wallet-api-ucil.onrender.com/api/health)
 
