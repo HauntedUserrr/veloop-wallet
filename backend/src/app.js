@@ -9,6 +9,7 @@ import { PayoutError, payoutOptions, retireWithdrawalAttempt, reviewWithdrawal, 
 import { reviewerAccount } from './reviewer.js';
 import { MongoRateStore } from './rate-store.js';
 import { adjustWallet } from './adjustment.js';
+import { enrollPlatformWallet } from './platform-identity.js';
 import { createDemoWallet, listTransactions, listWithdrawals, walletSnapshot } from './wallet.js';
 
 const issuer = 'veloop-wallet';
@@ -38,8 +39,9 @@ function readInteger(value, fallback, max) {
   return number >= 1 && number <= max ? number : null;
 }
 
-function bearer(req) {
-  return req.get('Authorization')?.match(/^Bearer ([^\s]{1,2048})$/i)?.[1];
+function bearer(req, limit = 2048) {
+  const token = req.get('Authorization')?.match(/^Bearer ([^\s]+)$/i)?.[1];
+  if (token && token.length <= limit) return token;
 }
 
 function pageQuery(req, extra = []) {
@@ -72,7 +74,8 @@ function requirePermission(permission) {
 
 export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previousPayoutKeys = {},
   reviewerToken, reviewerCredentials, demoEnabled = false, demoDailyLimit = 100, demoInviteCode,
-  sharedRateLimits = false, clientOrigin, trustProxy = 0 }) {
+  platformIdentity, sharedRateLimits = false, clientOrigin, trustProxy = 0 }) {
+  if (demoEnabled && platformIdentity) throw new Error('Use separate API instances for demo and platform identity.');
   const app = express();
   const storeFor = prefix => sharedRateLimits ? new MongoRateStore(prefix) : undefined;
   const keys = { current: payoutKey, version: payoutKeyVersion, previous: previousPayoutKeys };
@@ -119,7 +122,29 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
     res.status(created ? 201 : 200).json({ token, user });
   });
 
+  if (platformIdentity) {
+    const enrollLimit = rateLimit({
+      store: storeFor('platform-enroll'), limit: 20, windowMs: 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
+      handler: (_req, res) => errorResponse(res, 429, 'Too many enrollment attempts. Try again later.'),
+    });
+    app.post('/api/auth/platform', enrollLimit, async (req, res) => {
+      const identity = await platformIdentity(bearer(req, 8192));
+      const { id, created } = await enrollPlatformWallet(identity);
+      res.status(created ? 201 : 200).json({ user: { id } });
+    });
+  }
+
   app.use(['/api/wallet', '/api/payout', '/api/withdrawals'], async (req, res, next) => {
+    if (platformIdentity) {
+      const identity = await platformIdentity(bearer(req, 8192));
+      const user = await User.findOne({ platformIdentity: identity, demo: false }).select('_id').lean();
+      if (!user) return errorResponse(res, 404, 'Open your platform wallet first.', 'PLATFORM_WALLET_NOT_ENROLLED');
+      if (!['GET', 'HEAD'].includes(req.method) || req.baseUrl.toLowerCase() === '/api/payout') {
+        return errorResponse(res, 403, 'This wallet operation is unavailable in platform mode.', 'PLATFORM_OPERATION_UNAVAILABLE');
+      }
+      req.userId = String(user._id);
+      return next();
+    }
     const token = bearer(req);
     let claims;
     try {
@@ -217,7 +242,8 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
   const json = express.json({ limit: '4kb', inflate: false });
   const simulatedOnly = (_req, res, next) => demoEnabled ? next()
     : errorResponse(res, 403, 'Simulated balance mutations are disabled.');
-  const configuredReviewers = reviewerCredentials ?? (demoEnabled && reviewerToken ? { 'review-service': reviewerToken } : {});
+  const configuredReviewers = platformIdentity ? {}
+    : reviewerCredentials ?? (demoEnabled && reviewerToken ? { 'review-service': reviewerToken } : {});
   const reviewers = new Map(Object.entries(configuredReviewers).map(([id, value]) => {
     const { code, permissions, walletIds } = reviewerAccount(value);
     return [id, {

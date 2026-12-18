@@ -7,9 +7,11 @@ const user = new mongoose.Schema({
   name: { type: String, required: true },
   demo: { type: Boolean, default: false },
   demoKeyHash: { type: String, select: false },
+  platformIdentity: { type: String, select: false },
 }, { timestamps: true });
 
 user.index({ demoKeyHash: 1 }, { unique: true, partialFilterExpression: { demoKeyHash: { $type: 'string' } } });
+user.index({ platformIdentity: 1 }, { unique: true, partialFilterExpression: { platformIdentity: { $type: 'string' } } });
 
 const demoBudget = new mongoose.Schema({
   _id: String,

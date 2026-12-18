@@ -25,6 +25,14 @@ For the latest browser scenarios and release checks, see [the quality review](do
 
 For the review links, walkthrough, and verification evidence, see the [final submission](docs/FINAL_SUBMISSION.md).
 
+## Platform account API
+
+Use a separate API service and MongoDB database for VELOOP platform accounts with `DEMO_ENABLED=false`. The four `WALLET_IDENTITY_*` settings in [.env.example](.env.example) configure the trusted issuer, signing-key endpoint, API audience, and approved client ID. The API verifies short-lived RS256 access tokens using the RFC 9068 JWT profile and requires the `wallet:read` scope. Configure the identity provider to grant this scope only to signed-in users of the approved client. [JWT access token profile](https://www.rfc-editor.org/rfc/rfc9068.html).
+
+The platform client calls `POST /api/auth/platform` with its access token to enroll or reopen a wallet. The initial wallet balances are zero. The same verified issuer and subject resolve to the same wallet, and the token then authorizes requests to `GET /api/wallet`, `GET /api/wallet/transactions`, and `GET /api/wallet/snapshot`. Access tokens are issued and managed by the platform client and its identity provider.
+
+The hosted React site currently uses demo sign-in. Browser sign-in, rewards ingestion, reviewer role mapping, and payout initiation require the approved VELOOP integration settings and staging environment. The platform API serves wallet reads and enrollment while those integrations are pending.
+
 ## Reconcile a wallet
 
 Set `RECONCILIATION_MONGO_URI` through your shell or secret manager using an operator account with read access to the target database. Then run `npm run reconcile:wallet -- <wallet-id>`. Use a MongoDB replica set or sharded cluster so the wallet, ledger and withdrawals are read from one snapshot during concurrent writes.

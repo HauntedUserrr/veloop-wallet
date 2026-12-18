@@ -31,7 +31,7 @@ Provider references. [Create a UPI payout to a VPA](https://razorpay.com/docs/ap
 
 | Requirement | Needed from VELOOP |
 | --- | --- |
-| Platform identity | The approved staging identity provider, its issuer and client/API settings, the stable account identifier, the claims or group mapping for reviewers, and test users for each role. Confirm the app origins and the session and revocation rules. |
+| Platform identity | The [platform account API](../README.md#platform-account-api) accepts signed access tokens and enrolls wallets without sample credits. Confirm VELOOP's staging issuer and signing-key URL, audience, approved client and scope, reviewer role mapping, and test accounts. Browser sign-in and reviewer access depend on that confirmed contract. |
 | Payouts | The approved payout provider and access to its test account, a synthetic payout destination, and a staging webhook setup. Confirm how the provider reports a failed or reversed payout before returning wallet credits. Provision credentials through the team secret store. |
 | Ledger operations | The owner of reconciliation alerts, the backup and restore procedure, and the policy for verifying and authorizing corrections. Use the [read-only reconciliation command](../README.md#reconcile-a-wallet) on affected wallets. |
 

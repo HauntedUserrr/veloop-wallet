@@ -3,6 +3,7 @@ import { createApp } from './app.js';
 import { reviewerAccount } from './reviewer.js';
 import { connectDatabase } from './models.js';
 import { seedPayoutOptions } from './payout.js';
+import { platformIdentityFromEnv } from './platform-identity.js';
 
 const { MONGO_URI, JWT_SECRET, PAYOUT_ENCRYPTION_KEY, REVIEWER_TOKEN, REVIEWER_CREDENTIALS, DEMO_ENABLED,
   DEMO_DAILY_WALLET_LIMIT = '100', DEMO_INVITE_CODE, PAYOUT_KEY_VERSION = 'v1', PAYOUT_PREVIOUS_KEYS = '{}',
@@ -10,15 +11,28 @@ const { MONGO_URI, JWT_SECRET, PAYOUT_ENCRYPTION_KEY, REVIEWER_TOKEN, REVIEWER_C
 const port = Number(PORT);
 const trustProxy = Number(TRUST_PROXY_HOPS);
 const demoDailyLimit = Number(DEMO_DAILY_WALLET_LIMIT);
+let platformIdentity;
+try {
+  platformIdentity = platformIdentityFromEnv(process.env);
+  if (platformIdentity && DEMO_ENABLED === 'true') throw new Error('Platform identity requires DEMO_ENABLED=false.');
+} catch (error) {
+  console.error('Invalid wallet identity configuration.', error.message);
+  process.exit(1);
+}
+
 if (!/^[0-9]+$/.test(TRUST_PROXY_HOPS) || !Number.isSafeInteger(trustProxy)) {
   console.error('Set TRUST_PROXY_HOPS to a nonnegative integer.');
   process.exit(1);
 }
-if (!MONGO_URI || !JWT_SECRET || JWT_SECRET.length < 32 || !Number.isInteger(port) || port < 1 || port > 65535) {
-  console.error('Set MONGO_URI, a JWT_SECRET of at least 32 characters, and a valid PORT.');
+if (!MONGO_URI || !Number.isInteger(port) || port < 1 || port > 65535) {
+  console.error('Set MONGO_URI and a valid PORT.');
   process.exit(1);
 }
-if (!/^[a-f\d]{64}$/i.test(PAYOUT_ENCRYPTION_KEY ?? '')) {
+if (!platformIdentity && (!JWT_SECRET || JWT_SECRET.length < 32)) {
+  console.error('Set a JWT_SECRET of at least 32 characters.');
+  process.exit(1);
+}
+if (!platformIdentity && !/^[a-f\d]{64}$/i.test(PAYOUT_ENCRYPTION_KEY ?? '')) {
   console.error('Set PAYOUT_ENCRYPTION_KEY to a 32-byte key encoded as hex.');
   process.exit(1);
 }
@@ -68,12 +82,13 @@ try {
 
 try {
   await connectDatabase(MONGO_URI);
-  await seedPayoutOptions();
+  if (!platformIdentity) await seedPayoutOptions();
   const app = createApp({
     jwtSecret: JWT_SECRET,
-    payoutKey: Buffer.from(PAYOUT_ENCRYPTION_KEY, 'hex'),
+    payoutKey: platformIdentity ? undefined : Buffer.from(PAYOUT_ENCRYPTION_KEY, 'hex'),
     payoutKeyVersion: PAYOUT_KEY_VERSION,
     previousPayoutKeys,
+    platformIdentity,
     sharedRateLimits: true,
     reviewerToken: REVIEWER_TOKEN,
     reviewerCredentials,

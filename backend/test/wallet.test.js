@@ -3,10 +3,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
+import { generateKeyPair, SignJWT } from 'jose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { connectDatabase, DemoBudget, Ledger, User, Wallet } from '../src/models.js';
+import { createPlatformIdentityVerifier, platformIdentityFromEnv } from '../src/platform-identity.js';
+import { adjustWallet } from '../src/adjustment.js';
 
 const jwtSecret = randomBytes(32).toString('hex');
 const api = request(createApp({ jwtSecret, demoEnabled: true }));
@@ -28,6 +31,69 @@ async function signIn() {
   const { body } = await api.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
   return body;
 }
+
+async function platformFixture() {
+  const issuer = 'https://issuer.example.test/';
+  const audience = 'https://wallet.example.test';
+  const clientId = 'staging-wallet-client';
+  const { privateKey, publicKey } = await generateKeyPair('RS256');
+  const platformIdentity = createPlatformIdentityVerifier({ issuer, audience, clientId, keys: publicKey });
+  const instance = request(createApp({ jwtSecret, platformIdentity, reviewerToken: randomUUID() }));
+  const accessToken = ({ subject = randomUUID(), tokenType = 'at+jwt', claims = {}, expiration = '10m',
+    key = privateKey, tokenIssuer = issuer, tokenAudience = audience } = {}) =>
+    new SignJWT({ scope: 'wallet:read', client_id: clientId, ...claims })
+      .setProtectedHeader({ alg: 'RS256', typ: tokenType }).setJti(randomUUID()).setSubject(subject)
+      .setIssuer(tokenIssuer).setAudience(tokenAudience).setIssuedAt().setExpirationTime(expiration).sign(key);
+  return { instance, accessToken, platformIdentity };
+}
+
+test('enrolls one real account wallet without demo credits and scopes the ledger to verified ownership', async () => {
+  const { instance, accessToken } = await platformFixture();
+  const subject = randomUUID();
+  const owner = await accessToken({ subject });
+  const refreshed = await accessToken({ subject });
+  const other = await accessToken();
+  await instance.get('/api/wallet').auth(owner, { type: 'bearer' }).expect(404);
+  const enroll = token => instance.post('/api/auth/platform').auth(token, { type: 'bearer' });
+  const attempts = await Promise.all([enroll(owner), enroll(refreshed)]);
+  assert.deepEqual(attempts.map(response => response.status).sort(), [200, 201]);
+  const id = attempts[0].body.user.id;
+  assert.equal(attempts[1].body.user.id, id);
+  assert.equal((await User.findById(id)).demo, false);
+  assert.equal(await Ledger.countDocuments({ userId: id }), 0);
+  const { body: { wallet } } = await instance.get('/api/wallet').auth(owner, { type: 'bearer' }).expect(200);
+  assert.deepEqual(wallet.balances, { ves: 0, sves: 0, gems: 0, tokens: 0, spins: 0 });
+
+  const second = await enroll(other).expect(201);
+  assert.notEqual(second.body.user.id, id);
+  await adjustWallet(second.body.user.id, {
+    adjustmentId: randomUUID(), currency: 'gems', type: 'CREDIT', amount: 12, description: 'Isolated test reward',
+  }, 'test-reward-service');
+  const snapshot = token => instance.get('/api/wallet/snapshot?currency=gems').auth(token, { type: 'bearer' }).expect(200);
+  assert.equal((await snapshot(owner)).body.history.records.length, 0);
+  assert.equal((await snapshot(other)).body.wallet.balances.gems, 12);
+  await instance.post('/api/withdrawals').auth(owner, { type: 'bearer' }).expect(403);
+  await instance.get('/api/payout/options').auth(owner, { type: 'bearer' }).expect(403);
+  await instance.post('/api/admin/session').auth(owner, { type: 'bearer' }).expect(404);
+  await instance.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(404);
+});
+
+test('requires the approved token issuer, audience, signature and wallet scope for platform enrollment', async () => {
+  const { instance, accessToken, platformIdentity } = await platformFixture();
+  const { privateKey } = await generateKeyPair('RS256');
+  const enroll = token => instance.post('/api/auth/platform').auth(token, { type: 'bearer' });
+  await enroll(await accessToken({ tokenType: 'JWT' })).expect(401);
+  await enroll(await accessToken({ key: privateKey })).expect(401);
+  await enroll(await accessToken({ tokenIssuer: 'https://other.example.test/' })).expect(401);
+  await enroll(await accessToken({ tokenAudience: 'another-api' })).expect(401);
+  await enroll(await accessToken({ claims: { client_id: 'other-client' } })).expect(401);
+  await enroll(await accessToken({ expiration: '45m' })).expect(401);
+  await enroll(await accessToken({ expiration: '1m ago' })).expect(401);
+  await enroll(await accessToken({ claims: { scope: 'other:read' } })).expect(403);
+  await enroll(jwt.sign({ sub: randomUUID() }, jwtSecret)).expect(401);
+  assert.throws(() => createApp({ jwtSecret, demoEnabled: true, platformIdentity }), /separate API instances/);
+  assert.throws(() => platformIdentityFromEnv({ WALLET_IDENTITY_ISSUER: 'https://issuer.example.test' }), /all four/);
+});
 
 test('creates the wallet from its opening ledger entries', async () => {
   const { token } = await signIn();

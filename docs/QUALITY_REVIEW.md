@@ -5,7 +5,7 @@
 - The frontend uses a responsive wallet shell, a primary balance card, grouped reward balances, and a transaction ledger with readable statuses, cursor navigation, currency filters, and expandable references.
 - The withdrawal form validates the UPI field inline, states that the request is simulated, and keeps the request key through a lost response or demo re-sign-in. A user can check the receipt before retrying.
 - Reviewer actions depend on server-issued permissions. A forbidden action and an invalid session have different error codes, so the dashboard can distinguish lack of permission from a need to sign in again.
-- Run `npm test` for 40 backend cases and `npm run test:e2e` for four browser scenarios. The browser harness uses the built React site, Express, and an isolated MongoDB replica set. It uses Microsoft Edge on Windows when present, or Playwright Chromium. Install Chromium with `npx playwright install chromium` when needed.
+- Run `npm test` for 42 backend cases and `npm run test:e2e` for four browser scenarios. The browser harness uses the built React site, Express, and an isolated MongoDB replica set. It uses Microsoft Edge on Windows when present, or Playwright Chromium. Install Chromium with `npx playwright install chromium` when needed.
 - The browser scenarios cover desktop approval, audit attribution, observer denial, token rejection, history pagination, a mobile viewport, invalid UPI input, recovery after a committed response is lost, a rejection that refunds only once, and reviewer cancellation of a processing withdrawal. They use synthetic data and no hosted secrets. [Browser test output](BROWSER_TEST_RESULTS.txt).
 
 ## Additional final-review coverage
@@ -25,9 +25,9 @@
 | Recovery and monitoring | Verify secret rotation, configure alerts and backup retention, and rehearse restoring the database into an isolated environment. Reconcile restored balances against the ledger. |
 | Actual payouts | This project demonstrates simulated review outcomes. A real provider rollout needs the approved sandbox flow, signed webhook handling, reconciliation, and verification of failures and reversals before any live use. [Sandbox handoff](NEXT_REVIEW.md). |
 
-The public demo deployed from commit `51c9fa4` passed the hosted refund index startup preflight. Demo sign-in, the Gems filter and server-side sign-out were verified on that release. Live approval and rejection with one refund were previously verified on `d35ba65`. Automated withdrawal and reconciliation checks use an isolated database.
+The public demo on commit `3983879` passed the hosted refund index startup preflight. Its live smoke test verified demo sign-in, the Gems filter, server-side sign-out, one 2,400 VE debit after a withdrawal retry, and one refund after a cancellation retry. Live reviewer approval and rejection with one refund were previously verified on `d35ba65`. Automated withdrawal, reconciliation and platform account tests use isolated databases.
 
-[Public wallet](https://veloop-wallet-review.vercel.app/wallet) · [API health](https://veloop-wallet-api-ucil.onrender.com/api/health) · [Hosted deployment](https://dashboard.render.com/web/srv-dc2sgu59fdbs738jr0fg/deploys/dep-dcf93brl550s738c8r0g)
+[Public wallet](https://veloop-wallet-review.vercel.app/wallet) · [API health](https://veloop-wallet-api-ucil.onrender.com/api/health) · [Hosted deployment evidence](https://dashboard.render.com/web/srv-dc2sgu59fdbs738jr0fg/deploys/dep-dcgqf7ss728c73dremp0)
 
 ## Loophole remediation and rollout
 

@@ -19,6 +19,8 @@ The VELoop Rewards Wallet lets users track five reward currencies, filter their 
 
 ## Verification and production handoff
 
-The automated suite includes 40 backend cases and four browser scenarios. It covers concurrent withdrawals, repeated approvals and rejections, cancellation, one-time refunds, rollback on write failure, cross-tab receipt recovery, role checks, and balance and ledger reconciliation. The [quality review](QUALITY_REVIEW.md) records which checks were run on the hosted demo.
+The automated suite includes 42 backend cases and four browser scenarios. It covers concurrent withdrawals, repeated approvals and rejections, cancellation, one-time refunds, rollback on write failure, cross-tab receipt recovery, role checks, and balance and ledger reconciliation. The [quality review](QUALITY_REVIEW.md) records which checks were run on the hosted demo.
 
-Demo sign-in and UPI decisions use sample credits. Production sign-in requires VELOOP's staging identity configuration and reviewer role mapping. A real payout integration requires access to the approved provider's sandbox, with end-to-end verification of settlement, failures, and reversals. See the [production handoff](NEXT_REVIEW.md) for the remaining inputs and checks.
+The submission includes a separate platform-account API for wallet enrollment and ledger reads. It verifies externally issued access tokens and creates wallets with zero opening balances. Tests use locally generated signing keys to verify concurrent enrollment, wallet ownership, and token and scope validation. [Platform API setup](../README.md#platform-account-api).
+
+The hosted site uses demo sign-in, sample credits, and simulated UPI decisions. Connecting the platform API to VELOOP requires the approved staging identity settings, browser client, reviewer role mapping, and rewards source. Payout integration requires the approved provider's sandbox, including verification of settlement, failures, and reversals. [Production handoff](NEXT_REVIEW.md).
