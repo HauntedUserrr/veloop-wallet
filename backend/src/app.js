@@ -74,10 +74,12 @@ function requirePermission(permission) {
 
 export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previousPayoutKeys = {},
   reviewerToken, reviewerCredentials, demoEnabled = false, demoDailyLimit = 100, demoInviteCode,
-  platformIdentity, rewardsIdentity, platformReviewer, sharedRateLimits = false, clientOrigin, trustProxy = 0 }) {
+  platformIdentity, rewardsIdentity, platformReviewer, sandboxPayoutInbox, stagingPayout, sharedRateLimits = false, clientOrigin, trustProxy = 0 }) {
   if (demoEnabled && platformIdentity) throw new Error('Use separate API instances for demo and platform identity.');
   if (rewardsIdentity && !platformIdentity) throw new Error('Rewards require platform identity.');
   if (platformReviewer && !platformIdentity) throw new Error('Platform reviewers require platform identity.');
+  if (sandboxPayoutInbox && !platformIdentity) throw new Error('The sandbox payout inbox requires platform identity.');
+  if (stagingPayout && (!platformIdentity || !platformReviewer)) throw new Error('Sandbox payouts require platform member and reviewer identity.');
   const app = express();
   const storeFor = prefix => sharedRateLimits ? new MongoRateStore(prefix) : undefined;
   const keys = { current: payoutKey, version: payoutKeyVersion, previous: previousPayoutKeys };
@@ -104,6 +106,16 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
     if (mongoose.connection.readyState !== 1) return errorResponse(res, 503, 'Database unavailable.');
     res.json({ status: 'ready' });
   });
+
+  if (sandboxPayoutInbox) {
+    app.post('/api/platform/payouts/razorpay-test/webhook',
+      express.raw({ type: 'application/json', limit: '64kb', inflate: false }), async (req, res) => {
+        await sandboxPayoutInbox({
+          rawBody: req.body, signature: req.get('X-Razorpay-Signature'), eventId: req.get('X-Razorpay-Event-Id'),
+        });
+        res.sendStatus(204);
+      });
+  }
 
   const demoLimit = rateLimit({
     store: storeFor('demo'), limit: 10, windowMs: 15 * 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
@@ -132,7 +144,7 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
     app.post('/api/auth/platform', enrollLimit, async (req, res) => {
       const identity = await platformIdentity(bearer(req, 8192));
       const { id, created } = await enrollPlatformWallet(identity);
-      res.status(created ? 201 : 200).json({ user: { id } });
+      res.status(created ? 201 : 200).json({ user: { id }, ...(id === stagingPayout?.walletId && { stagingWithdrawals: true }) });
     });
   }
 
@@ -153,27 +165,59 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
       store: storeFor('platform-review'), limit: 120, windowMs: 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
     });
     app.get('/api/platform/review/session', reviewLimit, async (req, res) => {
-      const { walletIds } = await platformReviewer(bearer(req, 8192));
+      const { walletIds, canApprovePayouts } = await platformReviewer(bearer(req, 8192));
       const wallets = await User.find({
         _id: { $in: walletIds }, demo: false, platformIdentity: { $type: 'string' },
       }).select('_id').lean();
-      res.json({ walletIds: wallets.map(wallet => String(wallet._id)) });
+      const assigned = wallets.map(wallet => String(wallet._id));
+      res.json({ walletIds: assigned,
+        ...(canApprovePayouts && assigned.includes(stagingPayout?.walletId) && { payoutWalletId: stagingPayout.walletId }),
+      });
     });
     const walletPath = '/api/platform/review/wallets/:walletId';
     app.use(walletPath, reviewLimit, async (req, res, next) => {
-      const { walletIds } = await platformReviewer(bearer(req, 8192));
+      const reviewer = await platformReviewer(bearer(req, 8192));
+      const { walletIds } = reviewer;
       const { walletId } = req.params;
       if (!walletIds.includes(walletId.toLowerCase()) ||
           !await User.exists({ _id: walletId, demo: false, platformIdentity: { $type: 'string' } })) {
         return errorResponse(res, 404, 'Platform wallet not found.');
       }
+      req.platformReviewer = reviewer;
       next();
     });
     app.get(walletPath + '/snapshot', async (req, res) => {
       const query = historyQuery(req);
       if (!query) return errorResponse(res, 422, 'Provide valid pagination and an optional currency.');
-      res.json(await walletSnapshot(req.params.walletId, query.page, query.limit, query));
+      const snapshot = await walletSnapshot(req.params.walletId, query.page, query.limit, query);
+      if (req.params.walletId.toLowerCase() === stagingPayout?.walletId && req.platformReviewer.canApprovePayouts) {
+        snapshot.stagingDispatch = await stagingPayout.reviewStates(snapshot.withdrawals.records.map(item => item.id));
+      }
+      res.json(snapshot);
     });
+    if (stagingPayout) app.post(walletPath + '/withdrawals/:id/decision',
+      express.json({ limit: '4kb', inflate: false }), async (req, res) => {
+        const { walletId, id } = req.params;
+        const { subject, canApprovePayouts } = req.platformReviewer;
+        if (walletId.toLowerCase() !== stagingPayout.walletId || !canApprovePayouts ||
+            await User.exists({ _id: walletId, platformIdentity: subject })) {
+          return errorResponse(res, 403, 'Payout approver permission is required.');
+        }
+        const { action, reason } = req.body ?? {};
+        if (!req.body || Array.isArray(req.body) || Object.keys(req.body).some(key => !['action', 'reason'].includes(key)) ||
+            !['approve', 'reject', 'reconcile'].includes(action) ||
+            (action === 'reject' ? typeof reason !== 'string' || !reason.trim() || reason.length > 200 : reason !== undefined)) {
+          return errorResponse(res, 422, 'Provide a valid payout action and a reason for rejection.');
+        }
+        if (action === 'reject') {
+          return res.json({ withdrawal: await stagingPayout.reject(id, subject, reason.trim()) });
+        }
+        if (action === 'approve') {
+          await stagingPayout.authorize(id, subject);
+          return res.json(await stagingPayout.dispatch(id));
+        }
+        res.json(await stagingPayout.reconcile(id));
+      });
     app.get(walletPath + '/withdrawals/:id/events', async (req, res) => {
       const { id, walletId } = req.params;
       const query = pageQuery(req);
@@ -190,7 +234,14 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
       const identity = await platformIdentity(bearer(req, 8192));
       const user = await User.findOne({ platformIdentity: identity, demo: false }).select('_id').lean();
       if (!user) return errorResponse(res, 404, 'Open your platform wallet first.', 'PLATFORM_WALLET_NOT_ENROLLED');
-      if (!['GET', 'HEAD'].includes(req.method) || req.baseUrl.toLowerCase() === '/api/payout') {
+      const allowed = String(user._id) === stagingPayout?.walletId;
+      const base = req.baseUrl.toLowerCase();
+      const path = req.path.toLowerCase();
+      const read = ['GET', 'HEAD'].includes(req.method);
+      const stagingOperation = allowed && (read && base === '/api/payout' && path === '/options' ||
+        req.method === 'POST' && base === '/api/withdrawals' &&
+        (['/', '/attempt/retire'].includes(path) || /^\/[a-f\d]{24}\/cancel$/.test(path)));
+      if (!stagingOperation && (!read || base === '/api/payout')) {
         return errorResponse(res, 403, 'This wallet operation is unavailable in platform mode.', 'PLATFORM_OPERATION_UNAVAILABLE');
       }
       req.userId = String(user._id);
@@ -238,7 +289,7 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
   });
 
   app.get('/api/payout/options', async (_req, res) => {
-    res.json({ options: await payoutOptions() });
+    res.json({ options: platformIdentity ? [stagingPayout.option] : await payoutOptions() });
   });
 
   const withdrawalLimit = rateLimit({
@@ -248,7 +299,9 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
   });
 
   app.post('/api/withdrawals', withdrawalLimit, express.json({ limit: '4kb', inflate: false }), async (req, res) => {
-    const result = await submitWithdrawal(req.userId, req.body, req.get('Idempotency-Key'), keys);
+    const key = req.get('Idempotency-Key');
+    const result = platformIdentity ? await stagingPayout.request(req.body, key)
+      : await submitWithdrawal(req.userId, req.body, key, keys);
     res.status(result.replayed ? 200 : 201).json(result);
   });
 
@@ -280,7 +333,8 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
   app.post('/api/withdrawals/:id/cancel', withdrawalLimit, async (req, res) => {
     if (!mongoose.isObjectIdOrHexString(req.params.id)) return errorResponse(res, 404, 'Withdrawal not found.');
     const decision = { status: 'CANCELLED', reason: 'Cancelled by the wallet owner before processing' };
-    res.json({ withdrawal: await reviewWithdrawal(req.params.id, decision, req.userId, req.userId) });
+    res.json({ withdrawal: platformIdentity ? await stagingPayout.cancel(req.params.id)
+      : await reviewWithdrawal(req.params.id, decision, req.userId, req.userId) });
   });
 
   app.get('/api/withdrawals/:id', async (req, res) => {

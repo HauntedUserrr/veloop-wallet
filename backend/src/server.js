@@ -4,6 +4,8 @@ import { reviewerAccount } from './reviewer.js';
 import { connectDatabase } from './models.js';
 import { seedPayoutOptions } from './payout.js';
 import { platformIdentityFromEnv } from './platform-identity.js';
+import { stagingPayoutsFromEnv } from './staging-payout.js';
+import { createSandboxPayoutInbox } from './payout-inbox.js';
 
 const { MONGO_URI, JWT_SECRET, PAYOUT_ENCRYPTION_KEY, REVIEWER_TOKEN, REVIEWER_CREDENTIALS, DEMO_ENABLED,
   DEMO_DAILY_WALLET_LIMIT = '100', DEMO_INVITE_CODE, PAYOUT_KEY_VERSION = 'v1', PAYOUT_PREVIOUS_KEYS = '{}',
@@ -14,9 +16,24 @@ const demoDailyLimit = Number(DEMO_DAILY_WALLET_LIMIT);
 let platformIdentity;
 let rewardsIdentity;
 let platformReviewer;
+let sandboxPayoutInbox;
+let stagingPayout;
 try {
   ({ platformIdentity, rewardsIdentity, platformReviewer } = platformIdentityFromEnv(process.env));
   if (platformIdentity && DEMO_ENABLED === 'true') throw new Error('Platform identity requires DEMO_ENABLED=false.');
+  const { RAZORPAY_TEST_WEBHOOK_SECRET, RAZORPAY_TEST_MERCHANT_ID } = process.env;
+  if (RAZORPAY_TEST_WEBHOOK_SECRET !== undefined || RAZORPAY_TEST_MERCHANT_ID !== undefined) {
+    if (!platformIdentity) throw new Error('Configure the sandbox payout inbox on the platform staging API.');
+    sandboxPayoutInbox = createSandboxPayoutInbox({
+      webhookSecret: RAZORPAY_TEST_WEBHOOK_SECRET, merchantId: RAZORPAY_TEST_MERCHANT_ID,
+    });
+  }
+
+  stagingPayout = stagingPayoutsFromEnv(process.env);
+  if (stagingPayout && (DEMO_ENABLED !== 'false' || !platformReviewer || !sandboxPayoutInbox ||
+      !process.env.WALLET_PLATFORM_PAYOUT_APPROVER_GROUP)) {
+    throw new Error('Test payouts require staging identity, a payout approver group, and a signed webhook.');
+  }
 } catch (error) {
   console.error('Invalid wallet identity configuration.', error.message);
   process.exit(1);
@@ -26,7 +43,8 @@ if (!/^[0-9]+$/.test(TRUST_PROXY_HOPS) || !Number.isSafeInteger(trustProxy)) {
   console.error('Set TRUST_PROXY_HOPS to a nonnegative integer.');
   process.exit(1);
 }
-if (!MONGO_URI || !Number.isInteger(port) || port < 1 || port > 65535) {
+const databaseUri = stagingPayout ? process.env.STAGING_PAYOUT_MONGO_URI : MONGO_URI;
+if (!databaseUri || !Number.isInteger(port) || port < 1 || port > 65535) {
   console.error('Set MONGO_URI and a valid PORT.');
   process.exit(1);
 }
@@ -83,7 +101,7 @@ try {
 }
 
 try {
-  await connectDatabase(MONGO_URI);
+  await connectDatabase(databaseUri);
   if (!platformIdentity) await seedPayoutOptions();
   const app = createApp({
     jwtSecret: JWT_SECRET,
@@ -93,6 +111,8 @@ try {
     platformIdentity,
     rewardsIdentity,
     platformReviewer,
+    sandboxPayoutInbox,
+    stagingPayout,
     sharedRateLimits: true,
     reviewerToken: REVIEWER_TOKEN,
     reviewerCredentials,

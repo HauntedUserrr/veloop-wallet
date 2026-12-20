@@ -1,4 +1,4 @@
-import { createCipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import mongoose from 'mongoose';
 import { Ledger, PayoutOption, RetiredWithdrawal, User, Wallet, Withdrawal, WithdrawalEvent } from './models.js';
 
@@ -69,23 +69,37 @@ function fingerprintFor(quote, key, version) {
   return createHmac('sha256', signingKey).update(JSON.stringify(quote)).digest('hex');
 }
 
-function existingWithdrawal(record, quote, keys) {
-  const version = record.payoutKeyVersion;
+function destinationKey(version, keys) {
   const previousVersion = version ?? 'legacy';
   const previousKey = Object.hasOwn(keys.previous, previousVersion) ? keys.previous[previousVersion] : undefined;
   const key = version === keys.version ? keys.current
     : previousKey ?? (!version && keys.version === 'v1' ? keys.current : undefined);
   if (!key) throw new PayoutError(503, 'PAYOUT_KEY_UNAVAILABLE', 'The original payout key is temporarily unavailable.');
-  if (record.requestFingerprint !== fingerprintFor(quote, key, version)) {
+  return key;
+}
+
+export function payoutDestination(record, keys) {
+  const key = destinationKey(record.payoutKeyVersion, keys);
+  const [iv, tag, ciphertext] = record.encryptedDestination.split('.').map(part => Buffer.from(part, 'base64url'));
+  const decipher = createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAAD(Buffer.from(String(record._id)));
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+}
+
+function existingWithdrawal(record, quote, keys) {
+  const version = record.payoutKeyVersion;
+  if (record.requestFingerprint !== fingerprintFor(quote, destinationKey(version, keys), version)) {
     throw new PayoutError(409, 'IDEMPOTENCY_CONFLICT', 'This request key already belongs to another withdrawal.');
   }
   return { withdrawal: withdrawalView(record), replayed: true };
 }
 
-export async function submitWithdrawal(userId, body, idempotencyKey, keys) {
+export async function submitWithdrawal(userId, body, idempotencyKey, keys, sandbox) {
   const { optionId, upiId, quotedCost, quotedAmountPaise } = requestDetails(body, idempotencyKey);
   const quote = ['withdrawal', optionId, upiId, quotedCost ?? null];
   if (quotedAmountPaise !== undefined) quote.push(quotedAmountPaise);
+  if (sandbox) quote.push('sandbox', sandbox.accountScope, sandbox.fundAccountId, sandbox.currency, sandbox.cost, sandbox.amountPaise, ...(sandbox.requiresReview ? ['review'] : []));
   const fingerprint = fingerprintFor(quote, keys.current, keys.version);
   const ownerAndKey = { userId, idempotencyKey };
 
@@ -94,9 +108,12 @@ export async function submitWithdrawal(userId, body, idempotencyKey, keys) {
       const previous = await Withdrawal.findOne(ownerAndKey).select('+requestFingerprint +payoutKeyVersion').session(session);
       if (previous) return existingWithdrawal(previous, quote, keys);
 
-      const option = await PayoutOption.findOne({ _id: optionId, method: 'upi', active: true }).session(session);
+      if (sandbox && !await User.exists({ _id: userId, demo: false, platformIdentity: { $type: 'string' } }).session(session)) {
+        throw new PayoutError(404, 'WALLET_NOT_FOUND', 'An enrolled staging wallet is required.');
+      }
+      const option = sandbox ?? await PayoutOption.findOne({ _id: optionId, method: 'upi', active: true }).session(session);
       if (!option) throw new PayoutError(422, 'OPTION_UNAVAILABLE', 'This payout option is unavailable.');
-      const { currency, cost, amountPaise, method } = option;
+      const { currency, cost, amountPaise } = option;
       if ((quotedCost !== undefined && quotedCost !== cost)
           || (quotedAmountPaise !== undefined && quotedAmountPaise !== amountPaise)) {
         throw new PayoutError(409, 'QUOTE_CHANGED', 'The payout quote changed. Refresh the catalog and review the amount.');
@@ -130,11 +147,14 @@ export async function submitWithdrawal(userId, body, idempotencyKey, keys) {
         source: 'WITHDRAWAL', description: 'UPI redemption',
       }], { session });
       const [withdrawal] = await Withdrawal.create([{
-        _id: id, ...ownerAndKey, optionId, method, currency, cost, amountPaise,
+        _id: id, ...ownerAndKey, optionId, method: 'upi', currency, cost, amountPaise,
         encryptedDestination: encryptDestination(upiId, keys.current, id), payoutKeyVersion: keys.version,
-        requestFingerprint: fingerprint, ledgerId: entry._id, status: 'PENDING',
+        requestFingerprint: fingerprint, ledgerId: entry._id, status: sandbox && !sandbox.requiresReview ? 'PROCESSING' : 'PENDING',
+        ...(sandbox && { sandbox: { accountScope: sandbox.accountScope, fundAccountId: sandbox.fundAccountId, dispatch: sandbox.requiresReview ? 'AWAITING_REVIEW' : 'READY' } }),
       }], { session });
-      await WithdrawalEvent.create([{ withdrawalId: id, actor: userId, to: 'PENDING' }], { session });
+      await WithdrawalEvent.create([{
+        withdrawalId: id, actor: sandbox?.operator ?? userId, to: withdrawal.status,
+      }], { session });
       return { withdrawal: withdrawalView(withdrawal), replayed: false };
     }, { writeConcern: { w: 'majority' } });
   } catch (error) {
@@ -163,6 +183,23 @@ const reviewTransitions = {
   PROCESSING: ['APPROVED', 'REJECTED', 'CANCELLED'],
 };
 
+export async function refundWithdrawal(withdrawal, actor, session) {
+  const { _id, userId, currency, cost } = withdrawal;
+  const path = `balances.${currency}`;
+  const before = await Wallet.findOneAndUpdate(
+    { _id: userId, [path]: { $lte: Number.MAX_SAFE_INTEGER - cost } },
+    { $inc: { [path]: cost } },
+    { session, returnDocument: 'before' },
+  ).lean();
+  if (!before) throw new PayoutError(409, 'REFUND_UNAVAILABLE', 'The withdrawal could not be refunded.');
+  const [entry] = await Ledger.create([{
+    userId, withdrawalId: _id, currency, type: 'CREDIT', amount: cost,
+    balanceBefore: before.balances[currency], balanceAfter: before.balances[currency] + cost,
+    source: 'WITHDRAWAL_REVERSAL', description: 'Withdrawal refund', actor,
+  }], { session });
+  withdrawal.refundLedgerId = entry._id;
+}
+
 export async function reviewWithdrawal(id, body, actor, ownerId) {
   const { status, reason } = body ?? {};
   const refund = status === 'REJECTED' || status === 'CANCELLED';
@@ -185,20 +222,7 @@ export async function reviewWithdrawal(id, body, actor, ownerId) {
 
     const from = withdrawal.status;
     if (refund) {
-      const { userId, currency, cost } = withdrawal;
-      const path = `balances.${currency}`;
-      const before = await Wallet.findOneAndUpdate(
-        { _id: userId, [path]: { $lte: Number.MAX_SAFE_INTEGER - cost } },
-        { $inc: { [path]: cost } },
-        { session, returnDocument: 'before' },
-      ).lean();
-      if (!before) throw new PayoutError(409, 'REFUND_UNAVAILABLE', 'The withdrawal could not be refunded.');
-      const [entry] = await Ledger.create([{
-        userId, withdrawalId: id, currency, type: 'CREDIT', amount: cost,
-        balanceBefore: before.balances[currency], balanceAfter: before.balances[currency] + cost,
-        source: 'WITHDRAWAL_REVERSAL', description: 'Withdrawal refund', actor,
-      }], { session });
-      withdrawal.refundLedgerId = entry._id;
+      await refundWithdrawal(withdrawal, actor, session);
       withdrawal.rejectionReason = reason.trim();
     }
     withdrawal.status = status;

@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 
 const payoutEndpoint = 'https://api.razorpay.com/v1/payouts';
 const payoutStatuses = new Set([
-  'queued', 'pending', 'rejected', 'processing', 'processed', 'cancelled', 'reversed', 'failed',
+  'queued', 'scheduled', 'pending', 'rejected', 'processing', 'processed', 'cancelled', 'reversed', 'failed',
 ]);
 
 function matchedPayout(result, { withdrawalId, fundAccountId, amountPaise, providerId }) {
@@ -15,7 +15,7 @@ function matchedPayout(result, { withdrawalId, fundAccountId, amountPaise, provi
   return { providerId: result.id, status: result.status };
 }
 
-export function verifyRazorpayPayoutNotice({ rawBody, signature, eventId, webhookSecret }) {
+export function verifyRazorpayPayoutNotice({ rawBody, signature, eventId, webhookSecret, merchantId }) {
   if (!Buffer.isBuffer(rawBody) || !/^[a-f\d]{64}$/i.test(signature ?? '') ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(eventId ?? '') || typeof webhookSecret !== 'string' || !webhookSecret) {
     throw new Error('Invalid RazorpayX webhook envelope.');
@@ -24,7 +24,8 @@ export function verifyRazorpayPayoutNotice({ rawBody, signature, eventId, webhoo
   if (!timingSafeEqual(digest, Buffer.from(signature, 'hex'))) throw new Error('Invalid RazorpayX webhook signature.');
   const event = JSON.parse(rawBody.toString('utf8'));
   const payout = event?.payload?.payout?.entity;
-  if (!/^payout\.[a-z_]+$/.test(event?.event ?? '') || !/^pout_[a-zA-Z0-9]+$/.test(payout?.id ?? '')) {
+  if ((merchantId && event?.account_id !== merchantId) ||
+      !/^payout\.[a-z_]+$/.test(event?.event ?? '') || !/^pout_[a-zA-Z0-9]+$/.test(payout?.id ?? '')) {
     throw new Error('Invalid RazorpayX payout notice.');
   }
   return { eventId, providerId: payout.id };
@@ -38,6 +39,21 @@ export function razorpayTestPayouts({ keyId, keySecret, accountNumber, fetchImpl
   const authorization = 'Basic ' + Buffer.from(keyId + ':' + keySecret).toString('base64');
 
   return {
+    async verifyFundAccount(fundAccountId, upiId) {
+      if (!/^fa_[a-zA-Z0-9]+$/.test(fundAccountId ?? '') || typeof upiId !== 'string' || !upiId) {
+        throw new Error('Provide a test VPA fund account and UPI address.');
+      }
+      const response = await fetchImpl('https://api.razorpay.com/v1/fund_accounts/' + fundAccountId, {
+        redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { Authorization: authorization },
+      });
+      if (!response.ok) throw new Error('RazorpayX test beneficiary could not be confirmed.');
+      const account = await response.json();
+      if (account?.id !== fundAccountId || account.account_type !== 'vpa' || account.active !== true ||
+          account.vpa?.address?.toLowerCase() !== upiId) {
+        throw Object.assign(new Error('RazorpayX test fund account did not match the active withdrawal beneficiary.'),
+          { code: 'STAGING_BENEFICIARY_MISMATCH' });
+      }
+    },
     async submit({ withdrawalId, fundAccountId, amountPaise }) {
       if (!/^[a-f0-9]{24}$/.test(withdrawalId ?? '') || !/^fa_[a-zA-Z0-9]+$/.test(fundAccountId ?? '') ||
           !Number.isSafeInteger(amountPaise) || amountPaise < 100) {

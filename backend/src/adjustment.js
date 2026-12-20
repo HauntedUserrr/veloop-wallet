@@ -74,9 +74,12 @@ function applyLedgerChange({ userId, identity, currency, type, amount, descripti
     const balanceBefore = previous.balances[currency];
     const balanceAfter = balanceBefore + delta;
     if (credit) {
-      // Leave room to reverse withdrawals that have not reached a terminal state.
+      // The provider may reverse an approved sandbox payout after marking it processed.
       const [open] = await Withdrawal.aggregate([
-        { $match: { userId: previous._id, currency, status: { $in: ['PENDING', 'PROCESSING'] } } },
+        { $match: { userId: previous._id, currency, $or: [
+          { status: { $in: ['PENDING', 'PROCESSING'] } },
+          { status: 'APPROVED', 'sandbox.providerId': { $exists: true } },
+        ] } },
         { $group: { _id: null, total: { $sum: { $toDecimal: { $toLong: '$cost' } } } } },
       ]).session(session);
       if (open && BigInt(open.total.toString()) > BigInt(Number.MAX_SAFE_INTEGER - balanceAfter)) {

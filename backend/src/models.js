@@ -95,11 +95,24 @@ const withdrawal = new mongoose.Schema({
   requestFingerprint: { type: String, required: true, select: false },
   payoutKeyVersion: { type: String, select: false },
   encryptedDestination: { type: String, required: true, select: false },
+  sandbox: {
+    type: new mongoose.Schema({
+      accountScope: { type: String, required: true },
+      fundAccountId: { type: String, required: true },
+      dispatch: { type: String, enum: ['AWAITING_REVIEW', 'READY', 'SUBMITTING', 'UNCERTAIN', 'TRACKING'], required: true },
+      providerId: String,
+      providerStatus: String,
+    }, { _id: false }),
+    select: false,
+  },
 }, { timestamps: true });
 withdrawal.index({ userId: 1, idempotencyKey: 1 }, { unique: true });
 withdrawal.index({ userId: 1, createdAt: -1, _id: -1 });
 withdrawal.index({ createdAt: -1, _id: -1 });
 withdrawal.index({ status: 1, createdAt: -1, _id: -1 });
+withdrawal.index({ 'sandbox.providerId': 1 }, {
+  unique: true, partialFilterExpression: { 'sandbox.providerId': { $type: 'string' } },
+});
 
 const withdrawalEvent = new mongoose.Schema({
   withdrawalId: { type: ObjectId, ref: 'Withdrawal', required: true },
@@ -109,6 +122,12 @@ const withdrawalEvent = new mongoose.Schema({
   reason: String,
 }, { timestamps: { createdAt: true, updatedAt: false } });
 withdrawalEvent.index({ withdrawalId: 1, createdAt: 1 });
+
+const payoutNotice = new mongoose.Schema({
+  _id: String,
+  providerId: { type: String, required: true },
+  bodyDigest: { type: String, required: true, unique: true },
+}, { timestamps: { createdAt: true, updatedAt: false }, versionKey: false });
 
 export const User = mongoose.model('User', user);
 export const DemoBudget = mongoose.model('DemoBudget', demoBudget);
@@ -120,6 +139,7 @@ export const Ledger = mongoose.model('WalletTransaction', entry);
 export const PayoutOption = mongoose.model('PayoutOption', payoutOption);
 export const Withdrawal = mongoose.model('Withdrawal', withdrawal);
 export const WithdrawalEvent = mongoose.model('WithdrawalEvent', withdrawalEvent);
+export const PayoutNotice = mongoose.model('PayoutNotice', payoutNotice);
 
 export async function connectDatabase(uri) {
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 8000, autoIndex: false });
@@ -127,7 +147,8 @@ export async function connectDatabase(uri) {
   if (!topology.setName && topology.msg !== 'isdbgrid') {
     throw new Error('Use a MongoDB replica set or sharded cluster for wallet transactions.');
   }
-  const models = [User, DemoBudget, Wallet, Ledger, PayoutOption, Withdrawal, WithdrawalEvent, LoginSession, RetiredWithdrawal, RateBucket];
+  const models = [User, DemoBudget, Wallet, Ledger, PayoutOption, Withdrawal, WithdrawalEvent,
+    LoginSession, RetiredWithdrawal, RateBucket, PayoutNotice];
   await Promise.all(models.map(model => model.init()));
   const duplicates = await Ledger.aggregate([
     { $match: { withdrawalId: { $type: 'objectId' }, source: 'WITHDRAWAL_REVERSAL' } },

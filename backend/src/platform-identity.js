@@ -19,7 +19,8 @@ export function platformIdentityFromEnv(env) {
   const clientId = env.WALLET_IDENTITY_CLIENT_ID;
   const rewardsClientId = env.WALLET_REWARDS_CLIENT_ID;
   const reviewerGroup = env.WALLET_PLATFORM_REVIEWER_GROUP;
-  if (![issuer, jwksUrl, audience, clientId, rewardsClientId, reviewerGroup].some(value => value !== undefined)) return {};
+  const payoutApproverGroup = env.WALLET_PLATFORM_PAYOUT_APPROVER_GROUP;
+  if (![issuer, jwksUrl, audience, clientId, rewardsClientId, reviewerGroup, payoutApproverGroup].some(value => value !== undefined)) return {};
   if (![issuer, jwksUrl, audience, clientId].every(value => typeof value === 'string' && value.trim() === value && value)) {
     throw new Error('Configure all four wallet identity settings.');
   }
@@ -32,13 +33,17 @@ export function platformIdentityFromEnv(env) {
   if (reviewerGroup !== undefined && (!reviewerGroup || reviewerGroup.trim() !== reviewerGroup)) {
     throw new Error('Use an exact platform reviewer group identifier.');
   }
+  if (payoutApproverGroup !== undefined && (!reviewerGroup || !payoutApproverGroup ||
+      payoutApproverGroup.trim() !== payoutApproverGroup || payoutApproverGroup === reviewerGroup)) {
+    throw new Error('Use a distinct platform payout approver group.');
+  }
   const keys = createRemoteJWKSet(httpsUrl(jwksUrl), { timeoutDuration: 5000 });
   return {
     platformIdentity: createPlatformIdentityVerifier({ issuer, audience, clientId, keys }),
     rewardsIdentity: rewardsClientId && createPlatformIdentityVerifier({
       issuer, audience, clientId: rewardsClientId, keys, scope: 'wallet:rewards:write',
     }),
-    platformReviewer: reviewerGroup && createPlatformReviewerVerifier({ issuer, audience, clientId, keys, reviewerGroup }),
+    platformReviewer: reviewerGroup && createPlatformReviewerVerifier({ issuer, audience, clientId, keys, reviewerGroup, payoutApproverGroup }),
   };
 }
 
@@ -76,7 +81,7 @@ export function createPlatformIdentityVerifier({ issuer, audience, clientId, key
   };
 }
 
-export function createPlatformReviewerVerifier({ reviewerGroup, ...settings }) {
+export function createPlatformReviewerVerifier({ reviewerGroup, payoutApproverGroup, ...settings }) {
   return createPlatformIdentityVerifier({
     ...settings, scope: 'wallet:review',
     identity(subject, claims) {
@@ -87,7 +92,8 @@ export function createPlatformReviewerVerifier({ reviewerGroup, ...settings }) {
           !walletIds.every(id => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id))) {
         throw new PayoutError(403, 'PLATFORM_REVIEW_PERMISSION_REQUIRED', 'An authorized reviewer and wallet assignment are required.');
       }
-      return { subject, walletIds: walletIds.map(id => id.toLowerCase()) };
+      return { subject, walletIds: walletIds.map(id => id.toLowerCase()),
+        canApprovePayouts: Boolean(payoutApproverGroup && groups.includes(payoutApproverGroup)) };
     },
   });
 }

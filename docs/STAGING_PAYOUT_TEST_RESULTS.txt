@@ -1,0 +1,113 @@
+VELOOP Rewards Wallet staging payout verification
+Local execution on Windows against an isolated MongoDB replica set and test provider fixtures.
+These results do not include a payout against the VELOOP sandbox or a live UPI transfer.
+
+> npm run test
+
+> test
+> npm test -w backend
+
+
+> test
+> node --test
+
+Withdrawal refund index preflight passed.
+✔ dispatches a staging payout once and settles only from a matched provider read (3921.0416ms)
+✔ rejects mismatched beneficiaries at queue and stops dispatch if the provider beneficiary changes (91.0527ms)
+✔ recovers uncertain dispatch by matching the original provider ID and credits a confirmed reversal once (142.5978ms)
+✔ uses the database catalog for available options and preserves configured values on reseed (159.2344ms)
+✔ creates the pending withdrawal, linked debit and new balance together (77.6448ms)
+✔ deducts once for concurrent retries and rejects changed details under the same key (129.546ms)
+✔ prevents overspending from separate concurrent withdrawals (98.4476ms)
+✔ rejects overridden prices, stale quotes, invalid destinations and missing keys (106.6707ms)
+✔ requires reviewer access and refunds a rejected withdrawal exactly once (130.9195ms)
+✔ approves a processing withdrawal without returning the debit (123.9808ms)
+✔ keeps withdrawal records and their destinations private (141.837ms)
+API request failed Error undefined
+✔ rolls back the balance and ledger when saving the pending request fails (74.7101ms)
+✔ checks both quote values and recovers the original receipt by key (108.2484ms)
+✔ restricts adjustments to the reviewer and records a credit and debit once (122.1388ms)
+✔ returns CORS headers only for the configured frontend (16.6414ms)
+✔ reviewer sessions authorize dashboard reads and an atomic refund without exposing UPI data (302.7466ms)
+✔ requires a short-lived reviewer session, throttles failed logins and audits the configured reviewer ID (193.3829ms)
+✔ serializes duplicate approvals and competing terminal decisions and reconciles the ledger (284.6561ms)
+✔ rejects fractional, unsafe, and negative adjustments and reserves room for a pending refund (207.2698ms)
+✔ enforces reviewer roles, audits decisions, and reconciles all five currency balances (593.111ms)
+✔ covers every supported review transition, terminal replays and ledger reconciliation (1219.009ms)
+API request failed Error undefined
+✔ rolls back a refund on audit write failure and the database rejects a duplicate credit (170.5158ms)
+✔ reconciles a refund and a replayed adjustment during concurrent writes (190.4042ms)
+✔ reports balance drift and a broken refund link without modifying the wallet or ledger (141.39ms)
+✔ applies current reviewer permissions even to an existing signed session (116.425ms)
+✔ rejects competing withdrawal keys while a withdrawal is open and supports safe owner cancellation (230.5006ms)
+✔ serializes retirement with a racing submission and recovers the original receipt if it committed (109.3009ms)
+✔ replays a prior withdrawal after key rotation and limits a reviewer to assigned wallets (202.074ms)
+✔ verifies the raw payout webhook and uses the provider read API for a matched status (52.0853ms)
+✔ builds a test-only UPI request with a stable provider idempotency key (1.963ms)
+✔ rejects live keys, bad payouts and ambiguous or mismatched provider responses (1.1505ms)
+Withdrawal refund index preflight passed.
+✔ accepts signed sandbox payout notices once and never applies a wallet credit from a notification (4104.5311ms)
+✔ allows a platform reviewer to read only wallets assigned by the signed identity provider (334.1047ms)
+✔ posts one platform credit per rewards event and reconciles both wallets after retries (334.4166ms)
+✔ enrolls one real account wallet without demo credits and scopes the ledger to verified ownership (320.9199ms)
+✔ requires the approved token issuer, audience, signature and wallet scope for platform enrollment (442.1076ms)
+✔ creates the wallet from its opening ledger entries (85.2591ms)
+✔ rejects wallet and ledger reads without a valid token (9.3192ms)
+✔ keeps each demo ledger scoped to its signed-in owner (97.7816ms)
+✔ paginates without duplicating entries and validates page limits (84.6525ms)
+API request failed Error undefined
+✔ a ledger write failure rolls back the demo user and wallet (31.6097ms)
+✔ demo sign-in can be disabled (9.1556ms)
+✔ reopens the same demo wallet under concurrent sign-ins without granting credits twice (79.0586ms)
+✔ enforces one shared daily issuance budget across app instances and permits re-entry (70.9559ms)
+✔ requires a correctly scoped, expiring JWT for a demo wallet (72.3843ms)
+✔ paginates a currency ledger by cursor without duplicates when new entries arrive (143.9327ms)
+✔ revokes a demo session on sign-out and prevents an expired demo key from minting a new token (89.7511ms)
+✔ shares demo throttling across app instances through MongoDB (284.8909ms)
+✔ requires the configured invitation for new demo wallets but lets existing wallets re-open (63.176ms)
+ℹ tests 49
+ℹ suites 0
+ℹ pass 49
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12694.7871
+
+> npm run test:e2e
+
+> test:e2e
+> npm run build && node scripts/browser-e2e.mjs
+
+
+> build
+> npm run build -w frontend
+
+
+> build
+> vite build
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 30 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.40 kB │ gzip:  0.28 kB
+dist/assets/index-xkvSFK7g.css   13.07 kB │ gzip:  3.92 kB
+dist/assets/index-DHP5Oh_p.js   259.90 kB │ gzip: 79.31 kB
+✓ built in 1.85s
+Withdrawal refund index preflight passed.
+PASS desktop: currency history, observer denial, withdrawal approval, audit trail, balance and pagination
+PASS mobile: landing, wallet, payout, confirmation and reviewer layouts at 320/390/768 px, invalid UPI, receipt recovery, rejection and one refund
+PASS cancellation: processing withdrawal cancelled in reviewer UI, one refund and reconciled balance
+PASS recovery: a second tab safely closed an uncommitted attempt without a debit
+
+> npm run test:platform-browser
+
+> test:platform-browser
+> node scripts/platform-browser-e2e.mjs
+
+Withdrawal refund index preflight passed.
+PASS platform browser: OIDC code and PKCE, zero-credit enrollment, wallet sign-out, callback replay rejected
+PASS reviewer browser: provider sign-in, assigned wallet only, ledger view, and sign-out
+PASS staging UPI browser: beneficiary check, request, permission denial, approval, one dispatch, settlement, late reversal, and rejection refund

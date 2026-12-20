@@ -8,12 +8,111 @@ import { createApp } from '../src/app.js';
 import { reconcileWallet } from '../src/ledger-reconciliation.js';
 import { connectDatabase, Ledger, PayoutOption, Wallet, Withdrawal, WithdrawalEvent } from '../src/models.js';
 import { seedPayoutOptions } from '../src/payout.js';
+import { creditPlatformReward } from '../src/adjustment.js';
+import { enrollPlatformWallet } from '../src/platform-identity.js';
+import { razorpayTestPayouts } from '../src/razorpay-sandbox.js';
+import { stagingPayouts } from '../src/staging-payout.js';
 
 const payoutKey = randomBytes(32);
 const reviewerToken = randomBytes(32).toString('hex');
 const api = request(createApp({ jwtSecret: randomBytes(32).toString('hex'), payoutKey, reviewerToken, demoEnabled: true }));
 const details = { optionId: 'upi_100', upiId: 'review@sample', quotedCost: 19500 };
 let mongo;
+
+async function stagingFixture({ loseDispatchResponse = false } = {}) {
+  const { id: walletId } = await enrollPlatformWallet(randomUUID());
+  await creditPlatformReward({ walletId, eventId: randomUUID(), amount: 500, currency: 'ves' }, 'staging-rewards');
+  const fundAccountId = 'fa_synthetic';
+  const amountPaise = 1000;
+  let beneficiary = 'staging@sample';
+  let providerStatus = 'processing';
+  let providerRecord;
+  let posts = 0;
+  const adapter = razorpayTestPayouts({
+    keyId: 'rzp_test_fixture', keySecret: 'fixture', accountNumber: '12345678',
+    fetchImpl: async (url, request) => {
+      if (url.endsWith('/fund_accounts/' + fundAccountId)) {
+        return Response.json({ id: fundAccountId, account_type: 'vpa', active: true, vpa: { address: beneficiary } });
+      }
+      if (request.method === 'POST') {
+        posts++;
+        const body = JSON.parse(request.body);
+        assert.equal(request.headers['X-Payout-Idempotency'], body.reference_id);
+        providerRecord = { id: 'pout_' + body.reference_id, ...body };
+        if (loseDispatchResponse) throw new Error('Response lost after acceptance');
+      }
+      return Response.json({ ...providerRecord, status: providerStatus });
+    },
+  });
+  const service = stagingPayouts({
+    adapter, accountScope: 'a'.repeat(64), walletId, fundAccountId, amountPaise, cost: 40, currency: 'ves',
+    operator: 'staging-reviewer', keys: { current: payoutKey, version: 'sandbox-v1', previous: {} },
+  });
+  return { service, walletId, setStatus: status => { providerStatus = status; },
+    dispatchCount: () => posts, providerId: () => providerRecord.id, setBeneficiary: value => { beneficiary = value; } };
+}
+
+test('dispatches a staging payout once and settles only from a matched provider read', async () => {
+  const fixture = await stagingFixture();
+  const { service, walletId } = fixture;
+  const key = randomUUID();
+  const { withdrawal } = await service.queue(key, 'staging@sample');
+  assert.equal((await service.queue(key, 'staging@sample')).withdrawal.id, withdrawal.id);
+  await Promise.all([service.dispatch(withdrawal.id), service.dispatch(withdrawal.id)]);
+  assert.equal(fixture.dispatchCount(), 1);
+  assert.equal((await service.reconcile(withdrawal.id)).state, 'PROCESSING');
+  fixture.setStatus('processed');
+  const outcomes = await Promise.all([service.reconcile(withdrawal.id), service.reconcile(withdrawal.id)]);
+  assert.ok(outcomes.every(outcome => outcome.state === 'APPROVED'));
+  assert.equal((await Wallet.findById(walletId)).balances.ves, 460);
+  assert.equal(await WithdrawalEvent.countDocuments({ withdrawalId: withdrawal.id, to: 'APPROVED' }), 1);
+  assert.equal((await reconcileWallet(walletId)).consistent, true);
+  await assert.rejects(creditPlatformReward({
+    walletId, eventId: randomUUID(), amount: Number.MAX_SAFE_INTEGER - 460, currency: 'ves',
+  }, 'staging-rewards'), { code: 'BALANCE_LIMIT' });
+  fixture.setStatus('reversed');
+  const reversals = await Promise.all([service.reconcile(withdrawal.id), service.reconcile(withdrawal.id)]);
+  assert.ok(reversals.every(outcome => outcome.state === 'REJECTED'));
+  assert.equal((await Wallet.findById(walletId)).balances.ves, 500);
+  assert.equal(await WithdrawalEvent.countDocuments({ withdrawalId: withdrawal.id, from: 'APPROVED', to: 'REJECTED' }), 1);
+  assert.equal(await Ledger.countDocuments({ withdrawalId: withdrawal.id, source: 'WITHDRAWAL_REVERSAL' }), 1);
+  assert.equal((await reconcileWallet(walletId)).consistent, true);
+});
+
+test('rejects mismatched beneficiaries at queue and stops dispatch if the provider beneficiary changes', async () => {
+  const fixture = await stagingFixture();
+  const { service, walletId } = fixture;
+  const key = randomUUID();
+  await assert.rejects(service.queue(key, 'other@sample'), /did not match/);
+  assert.equal((await Wallet.findById(walletId)).balances.ves, 500);
+  assert.equal(await Withdrawal.countDocuments({ userId: walletId }), 0);
+  const { withdrawal } = await service.queue(key, 'staging@sample');
+  fixture.setBeneficiary('other@sample');
+  await assert.rejects(service.dispatch(withdrawal.id), /did not match/);
+  assert.equal(fixture.dispatchCount(), 0);
+  assert.equal((await Withdrawal.findById(withdrawal.id).select('+sandbox')).sandbox.dispatch, 'READY');
+  assert.equal((await reconcileWallet(walletId)).consistent, true);
+});
+
+test('recovers uncertain dispatch by matching the original provider ID and credits a confirmed reversal once', async () => {
+  const fixture = await stagingFixture({ loseDispatchResponse: true });
+  const { service, walletId } = fixture;
+  const { withdrawal } = await service.queue(randomUUID(), 'staging@sample');
+  assert.equal((await service.dispatch(withdrawal.id)).dispatch, 'UNCERTAIN');
+  await service.dispatch(withdrawal.id);
+  assert.equal(fixture.dispatchCount(), 1);
+  await assert.rejects(service.reconcile(withdrawal.id), { code: 'PAYOUT_ID_REQUIRED' });
+  fixture.setStatus('failed');
+  await assert.rejects(service.reconcile(withdrawal.id, 'pout_different'), /did not match/);
+  assert.equal((await service.reconcile(withdrawal.id, fixture.providerId())).state, 'PROCESSING');
+  assert.equal((await Wallet.findById(walletId)).balances.ves, 460);
+  fixture.setStatus('reversed');
+  const results = await Promise.all([service.reconcile(withdrawal.id), service.reconcile(withdrawal.id)]);
+  assert.ok(results.every(result => result.state === 'REJECTED'));
+  assert.equal((await Wallet.findById(walletId)).balances.ves, 500);
+  assert.equal(await Ledger.countDocuments({ withdrawalId: withdrawal.id, source: 'WITHDRAWAL_REVERSAL' }), 1);
+  assert.equal((await reconcileWallet(walletId)).consistent, true);
+});
 
 before(async () => {
   mongo = await MongoMemoryReplSet.create({

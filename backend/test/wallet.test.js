@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
@@ -7,7 +7,8 @@ import { generateKeyPair, SignJWT } from 'jose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { connectDatabase, DemoBudget, Ledger, User, Wallet } from '../src/models.js';
+import { connectDatabase, DemoBudget, Ledger, PayoutNotice, User, Wallet } from '../src/models.js';
+import { createSandboxPayoutInbox } from '../src/payout-inbox.js';
 import { createPlatformIdentityVerifier, createPlatformReviewerVerifier, platformIdentityFromEnv } from '../src/platform-identity.js';
 import { adjustWallet } from '../src/adjustment.js';
 import { reconcileWallet } from '../src/ledger-reconciliation.js';
@@ -32,6 +33,32 @@ async function signIn() {
   const { body } = await api.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
   return body;
 }
+
+test('accepts signed sandbox payout notices once and never applies a wallet credit from a notification', async () => {
+  const { platformIdentity } = await platformFixture();
+  const webhookSecret = randomBytes(32).toString('hex');
+  const merchantId = 'acc_fixture';
+  const sandboxPayoutInbox = createSandboxPayoutInbox({ webhookSecret, merchantId });
+  const instance = request(createApp({ jwtSecret, platformIdentity, sandboxPayoutInbox }));
+  const route = '/api/platform/payouts/razorpay-test/webhook';
+  const id = randomUUID();
+  const notice = { account_id: merchantId, event: 'payout.reversed', payload: { payout: { entity: { id: 'pout_fixture' } } } };
+  const send = (body, eventId, validSignature = true) => {
+    const raw = JSON.stringify(body);
+    return instance.post(route).set('Content-Type', 'application/json').set('X-Razorpay-Event-Id', eventId)
+      .set('X-Razorpay-Signature', createHmac('sha256', validSignature ? webhookSecret : 'wrong').update(raw).digest('hex'))
+      .send(raw);
+  };
+  const ledgerBefore = await Ledger.countDocuments();
+  await send(notice, id, false).expect(400);
+  await send({ ...notice, account_id: 'acc_other' }, id).expect(400);
+  await Promise.all([send(notice, id).expect(204), send(notice, id).expect(204)]);
+  await send(notice, randomUUID()).expect(204);
+  await send({ ...notice, event: 'payout.processed' }, id).expect(409);
+  assert.equal(await PayoutNotice.countDocuments({ providerId: 'pout_fixture' }), 1);
+  assert.equal(await Ledger.countDocuments(), ledgerBefore);
+  await api.post(route).send(notice).expect(404);
+});
 
 async function platformFixture() {
   const issuer = 'https://issuer.example.test/';

@@ -18,7 +18,8 @@
     "build": "npm run build -w frontend",
     "test:e2e": "npm run build && node scripts/browser-e2e.mjs",
     "test:platform-browser": "node scripts/platform-browser-e2e.mjs",
-    "reconcile:wallet": "node scripts/reconcile-wallet.mjs"
+    "reconcile:wallet": "node scripts/reconcile-wallet.mjs",
+    "payout:staging": "node scripts/staging-payout.mjs"
   },
   "devDependencies": {
     "playwright": "1.65.2"

@@ -20,7 +20,7 @@ function SessionExpired({ onExit, platform = false }) {
   </section>;
 }
 
-function Wallet({ session, onExit }) {
+function Wallet({ session, onExit, onWithdraw }) {
   const [currency, setCurrency] = useState('');
   const [cursors, setCursors] = useState([null]);
   const [revision, setRevision] = useState(0);
@@ -39,6 +39,7 @@ function Wallet({ session, onExit }) {
         <section className="balance-card" aria-labelledby="available">
           <h2 id="available">Available balance</h2>
           <p className="balance-value">{count.format(snapshot.data.wallet.balances.ves)} <span>VEs</span></p>
+          {onWithdraw && <button className="primary" onClick={onWithdraw}>Withdraw rewards</button>}
           {!session.platform && <a className="button primary" href="/payout">Withdraw rewards <span aria-hidden="true">→</span></a>}
         </section>
         <section className="panel other-balances"><h2>Reward balances</h2>
@@ -53,6 +54,7 @@ function Wallet({ session, onExit }) {
       </div>
       <div className="row-actions">
         <Status value={latestWithdrawal.status} />
+        {onWithdraw && <button onClick={onWithdraw}>View withdrawal activity</button>}
         {!session.platform && <a href="/payout#recent-withdrawals">View withdrawal activity</a>}
       </div>
     </section>}
@@ -210,10 +212,13 @@ function Payout({ session, onExit }) {
   }
 
   const currentReceipt = snapshot.data?.withdrawals.records.find(item => item.id === receipt?.id) ?? receipt;
-  if (snapshot.error?.status === 401 || catalog.error?.status === 401) return <SessionExpired onExit={onExit} />;
+  if (snapshot.error?.status === 401 || catalog.error?.status === 401) return <SessionExpired onExit={onExit} platform={session.platform} />;
+  const payoutLabel = session.platform ? 'UPI sandbox' : 'Simulated payout';
   return <>
-    <div className="page-head"><div><span className="workspace-tag">Simulated payout</span>
-      <h1>Withdraw rewards</h1><p>Choose a UPI payout amount and review the cost in VE.</p></div>
+    <div className="page-head"><div><span className="workspace-tag">{payoutLabel}</span>
+      <h1>Withdraw rewards</h1><p>{session.platform
+        ? 'Use your assigned test UPI ID. A payout approver must release the request to the sandbox.'
+        : 'Choose a UPI payout amount and review the cost in VE.'}</p></div>
       <button onClick={refresh} disabled={snapshot.loading || catalog.loading}>Refresh</button></div>
     {failure && <Notice error>{failure}</Notice>}
     {(snapshot.error || catalog.error) && <Notice error>{(snapshot.error ?? catalog.error).message}</Notice>}
@@ -241,8 +246,8 @@ function Payout({ session, onExit }) {
             aria-describedby={destinationError ? 'upi-error' : undefined}
             onChange={event => { setUpiId(event.target.value); setDestinationError(''); }} />
             {destinationError && <span className="field-error" role="alert" id="upi-error">{destinationError}</span>}</label>
-          <button className="text-button" type="button" disabled={busy || !!confirmation}
-            onClick={() => { setUpiId('review@sample'); setDestinationError(''); }}>Use sample UPI ID</button>
+          {!session.platform && <button className="text-button" type="button" disabled={busy || !!confirmation}
+            onClick={() => { setUpiId('review@sample'); setDestinationError(''); }}>Use sample UPI ID</button>}
           {option && Number.isFinite(balance) && <dl className="quote-summary">
             <div><dt>Available balance</dt><dd>{count.format(balance)} {currencies[option.currency]}</dd></div>
             <div><dt>Withdrawal cost</dt><dd>{cost(option)}</dd></div>
@@ -257,7 +262,7 @@ function Payout({ session, onExit }) {
         {confirmation && <section className="confirmation" aria-label="Confirm withdrawal">
           <h3>Confirm withdrawal</h3>
           <dl className="confirmation-details">
-            <div><dt>Simulated payout</dt><dd>{amount(confirmation.option)}</dd></div>
+            <div><dt>{payoutLabel}</dt><dd>{amount(confirmation.option)}</dd></div>
             <div><dt>Cost</dt><dd>{cost(confirmation.option)}</dd></div>
             <div><dt>UPI ID</dt><dd>{confirmation.upiId}</dd></div>
             {!pending && !insufficient && Number.isFinite(balance) && <div><dt>Balance after withdrawal</dt>
@@ -373,6 +378,8 @@ function App() {
 function PlatformApp() {
   const [session, setSession] = useState(null);
   const [busy, setBusy] = useState(route === callbackPath);
+  const [showPayout, setShowPayout] = useState(false);
+  function signOut() { setShowPayout(false); setSession(null); }
   const [error, setError] = useState('');
   const closing = useRef(false);
   const reviewerEnabled = import.meta.env.VITE_WALLET_PLATFORM_REVIEW === 'true';
@@ -385,12 +392,12 @@ function PlatformApp() {
         const result = await platformClient().processSigninResponse(callback);
         if (!result.access_token) throw new Error('Missing access token.');
         if (reviewerEnabled && result.userState === 'reviewer') {
-          const { walletIds } = await api('/platform/review/session', result.access_token);
-          setSession({ walletIds, token: result.access_token, reviewer: true });
+          const { walletIds, payoutWalletId } = await api('/platform/review/session', result.access_token);
+          setSession({ walletIds, payoutWalletId, token: result.access_token, reviewer: true });
           return;
         }
-        const { user } = await api('/auth/platform', result.access_token, { method: 'POST' });
-        setSession({ user, token: result.access_token, platform: true });
+        const { user, stagingWithdrawals } = await api('/auth/platform', result.access_token, { method: 'POST' });
+        setSession({ user, stagingWithdrawals, token: result.access_token, platform: true });
       } catch {
         setError('Unable to complete VELOOP sign-in. Try again or contact your administrator.');
       } finally {
@@ -421,11 +428,13 @@ function PlatformApp() {
   return <div className="app-frame">
     <header className="topbar"><div className="topbar-content">
       <div className="brand"><span className="brand-mark" aria-hidden="true">V</span><span>VELoop<small>Rewards Wallet</small></span></div>
-      {session && <button className="end-demo" onClick={() => setSession(null)}>Sign out of wallet</button>}
+      {session && <div className="row-actions">{showPayout && <button onClick={() => setShowPayout(false)}>Back to wallet</button>}
+        <button className="end-demo" onClick={signOut}>Sign out of wallet</button></div>}
     </div></header>
     <main className="shell">
-      {session ? session.reviewer ? <PlatformReview session={session} onExit={() => setSession(null)} />
-        : <Wallet session={session} onExit={() => setSession(null)} /> :
+      {session ? session.reviewer ? <PlatformReview session={session} onExit={signOut} />
+        : showPayout ? <Payout session={session} onExit={signOut} />
+        : <Wallet session={session} onExit={signOut} onWithdraw={session.stagingWithdrawals ? () => setShowPayout(true) : undefined} /> :
         <section className="panel sign-in">
           <h1>Rewards wallet</h1>
           <p>Sign in with your VELOOP account to view your rewards and transaction history.</p>
