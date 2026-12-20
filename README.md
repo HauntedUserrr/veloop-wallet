@@ -10,7 +10,7 @@ The wallet API uses Node.js, Express and MongoDB. Demo sign-in creates a wallet 
 2. Copy `.env.example` to `.env`. Run `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` once per secret and set separate values for `JWT_SECRET` and `PAYOUT_ENCRYPTION_KEY`. Set `REVIEWER_CREDENTIALS` to a JSON object mapping reviewer IDs to distinct random codes. For a single-reviewer local demo, `REVIEWER_TOKEN` is supported when named credentials are absent.
 3. Run `npm run mongo:local` in one terminal and `npm run dev` in another. The local database uses port 27018 and the API uses port 4001.
 
-4. Run `npm run dev:frontend` in a third terminal and open [the wallet](http://localhost:5173/wallet). Select **Start demo**, then **Withdraw**, and choose the ₹100 tier.
+4. Run `npm run dev:frontend` in a third terminal and open [the wallet](http://localhost:5173/wallet). Select **Open review wallet**, then **Withdraw**, and choose the ₹100 tier.
 5. Open [the reviewer dashboard](http://localhost:5173/admin) in a separate tab and sign in with your assigned reviewer code. Choose **Start processing** and **Approve withdrawal** for approval, or **Reject** and enter a reason to refund the wallet.
 
 For API review, follow the [API walkthrough](API_DOCUMENTATION.md) or import the [Postman collection](VELOOP.postman_collection.json). A ₹100 sample UPI withdrawal deducts 19,500 VEs, leaves 5,500 VEs, and appears as pending. Repeating the request with the same key returns the original withdrawal.
@@ -33,7 +33,11 @@ The platform client calls `POST /api/auth/platform` with its access token to enr
 
 An optional `WALLET_REWARDS_CLIENT_ID` enables `POST /api/platform/rewards` for an approved service client. Give that confidential client the `wallet:rewards:write` scope through the identity provider and use a different client ID from the browser. The service submits an enrolled `walletId`, a globally unique `eventId`, a supported `currency`, and a positive integer `amount`. A successful credit returns `201` with the ledger ID. Repeating the same event returns the same ledger ID with `200`. Reusing its ID with a different wallet, amount, or currency returns `409`.
 
-The hosted React site currently uses demo sign-in. Browser sign-in, reviewer role mapping, and payouts require the approved VELOOP integration settings and staging environment. The rewards endpoint has been tested in isolation and still needs VELOOP's authorized rewards sender.
+For the platform browser build, set `VITE_WALLET_IDENTITY_ISSUER`, `VITE_WALLET_IDENTITY_CLIENT_ID`, `VITE_WALLET_IDENTITY_RESOURCE`, and `VITE_API_URL`. Register `https://<staging-wallet-host>/auth/callback` for a public client using authorization code with PKCE. Use the API identifier as the resource and configure the provider to return a compatible access token for the `wallet:read` scope. Allow the staging frontend origin in API CORS and allow the staging identity and API origins in that deployment's CSP. Run `npm run test:platform-browser` for the isolated browser integration check.
+
+The platform browser keeps its wallet access token in memory. Reloading requires reopening the wallet, and **Sign out of wallet** clears the local wallet session. VELOOP must confirm its platform-wide sign-out and revocation requirements before rollout. The hosted demo continues to use demo authentication. The rewards endpoint needs VELOOP's authorized rewards sender.
+
+Set `WALLET_PLATFORM_REVIEWER_GROUP` to enable the platform reviewer read API and `VITE_WALLET_PLATFORM_REVIEW=true` to show **Sign in as reviewer** on the platform frontend. The proposed token contract requires the `wallet:review` scope, membership in the configured signed `groups` claim, and a signed `wallet_ids` array of assigned wallet IDs. The workspace lists only assigned platform wallets and supports balance, paginated ledger, and withdrawal audit reads. VELOOP must confirm those claims and assignments for staging. Platform approval and payout settlement require the approved provider and policy.
 
 ## Reconcile a wallet
 

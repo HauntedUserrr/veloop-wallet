@@ -1,7 +1,34 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
 const payoutEndpoint = 'https://api.razorpay.com/v1/payouts';
 const payoutStatuses = new Set([
   'queued', 'pending', 'rejected', 'processing', 'processed', 'cancelled', 'reversed', 'failed',
 ]);
+
+function matchedPayout(result, { withdrawalId, fundAccountId, amountPaise, providerId }) {
+  if (!/^pout_[a-zA-Z0-9]+$/.test(result?.id ?? '') || !payoutStatuses.has(result.status) ||
+      result.reference_id !== withdrawalId || result.amount !== amountPaise ||
+      result.currency !== 'INR' || result.fund_account_id !== fundAccountId ||
+      (providerId && result.id !== providerId)) {
+    throw new Error('RazorpayX test payout response did not match the request.');
+  }
+  return { providerId: result.id, status: result.status };
+}
+
+export function verifyRazorpayPayoutNotice({ rawBody, signature, eventId, webhookSecret }) {
+  if (!Buffer.isBuffer(rawBody) || !/^[a-f\d]{64}$/i.test(signature ?? '') ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(eventId ?? '') || typeof webhookSecret !== 'string' || !webhookSecret) {
+    throw new Error('Invalid RazorpayX webhook envelope.');
+  }
+  const digest = createHmac('sha256', webhookSecret).update(rawBody).digest();
+  if (!timingSafeEqual(digest, Buffer.from(signature, 'hex'))) throw new Error('Invalid RazorpayX webhook signature.');
+  const event = JSON.parse(rawBody.toString('utf8'));
+  const payout = event?.payload?.payout?.entity;
+  if (!/^payout\.[a-z_]+$/.test(event?.event ?? '') || !/^pout_[a-zA-Z0-9]+$/.test(payout?.id ?? '')) {
+    throw new Error('Invalid RazorpayX payout notice.');
+  }
+  return { eventId, providerId: payout.id };
+}
 
 export function razorpayTestPayouts({ keyId, keySecret, accountNumber, fetchImpl = globalThis.fetch }) {
   if (!/^rzp_test_[a-zA-Z0-9]+$/.test(keyId ?? '') || typeof keySecret !== 'string' || !keySecret.trim() ||
@@ -45,12 +72,15 @@ export function razorpayTestPayouts({ keyId, keySecret, accountNumber, fetchImpl
         throw new Error('RazorpayX test payout result could not be confirmed. Reconcile before taking any ledger action.');
       }
 
-      if (!/^pout_[a-zA-Z0-9]+$/.test(result?.id ?? '') || !payoutStatuses.has(result.status) ||
-          result.reference_id !== withdrawalId || result.amount !== amountPaise ||
-          result.currency !== 'INR' || result.fund_account_id !== fundAccountId) {
-        throw new Error('RazorpayX test payout response did not match the request.');
-      }
-      return { providerId: result.id, status: result.status };
+      return matchedPayout(result, { withdrawalId, fundAccountId, amountPaise });
+    },
+    async fetchStatus({ providerId, withdrawalId, fundAccountId, amountPaise }) {
+      if (!/^pout_[a-zA-Z0-9]+$/.test(providerId ?? '')) throw new Error('Provide a valid RazorpayX payout ID.');
+      const response = await fetchImpl(payoutEndpoint + '/' + providerId, {
+        redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { Authorization: authorization },
+      });
+      if (!response.ok) throw new Error('RazorpayX test payout status could not be confirmed.');
+      return matchedPayout(await response.json(), { providerId, withdrawalId, fundAccountId, amountPaise });
     },
   };
 }

@@ -19,8 +19,18 @@ The VELoop Rewards Wallet lets users track five reward currencies, filter their 
 
 ## Verification and production handoff
 
-The automated suite includes 43 backend cases and four browser scenarios. It covers concurrent withdrawals, repeated approvals and rejections, cancellation, one-time refunds, rollback on write failure, cross-tab receipt recovery, role checks, and balance and ledger reconciliation. Browser checks cover the wallet, withdrawal form, and reviewer dashboard at 320, 390, and 768 px. The [quality review](QUALITY_REVIEW.md) records which checks were run on the hosted demo.
+The automated suite includes 45 backend cases, four wallet browser scenarios, and two platform browser scenarios. It covers concurrent withdrawals, repeated approvals and rejections, cancellation, one-time refunds, rollback on write failure, cross-tab receipt recovery, role checks, and balance and ledger reconciliation. The browser suite checks the wallet, withdrawal form, and reviewer dashboard at 320, 390, and 768 px. The [quality review](QUALITY_REVIEW.md) records the checks performed on the hosted demo.
 
 The submission includes a separate platform-account API for wallet enrollment, ledger reads, and reward credits from an authorized service. Tests use locally generated signing keys to verify token and scope validation, wallet ownership, concurrent enrollment, and exactly one credit per reward event. [Platform API setup](../README.md#platform-account-api).
 
 The hosted site uses demo sign-in, sample credits, and simulated UPI decisions. Connecting the platform API to VELOOP requires the approved staging identity settings, browser client, reviewer role mapping, and rewards source. Payout integration requires the approved provider's sandbox, including verification of settlement, failures, and reversals. [Production handoff](NEXT_REVIEW.md).
+
+## Production integration evaluation
+
+The platform browser suite uses an isolated identity provider to check member sign-in and reviewer access to an assigned wallet. The hosted demo uses demo credentials until VELOOP supplies its approved staging identity configuration. [Backend test output](FINAL_BACKEND_TEST_RESULTS.txt) · [Wallet browser output](BROWSER_TEST_RESULTS.txt).
+
+| Capability | Demonstrable now | Remaining for production |
+| --- | --- | --- |
+| VELOOP browser sign-in | Run `npm run test:platform-browser` to exercise authorization code with PKCE, session exit, and callback replay rejection against an isolated test issuer. | Configure VELOOP's issuer and browser client, and verify sign-in and revocation with real staging accounts. |
+| Rewards and reviewer permissions | The rewards API verifies service identity and credits each event once. The platform reviewer workspace uses provider sign-in and shows balances, ledger, and withdrawal audit for assigned wallets. | Verify VELOOP's rewards event mapping and reviewer claims in staging, then connect payout review actions to the approved settlement policy. |
+| Real UPI payouts | Tested provider adapter can validate a signed RazorpayX notice and fetch and match sandbox payout status using fixtures. | Confirm the approved provider, connect a durable dispatch and settlement flow, and verify real sandbox results through the wallet ledger. |

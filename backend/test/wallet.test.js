@@ -8,7 +8,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { connectDatabase, DemoBudget, Ledger, User, Wallet } from '../src/models.js';
-import { createPlatformIdentityVerifier, platformIdentityFromEnv } from '../src/platform-identity.js';
+import { createPlatformIdentityVerifier, createPlatformReviewerVerifier, platformIdentityFromEnv } from '../src/platform-identity.js';
 import { adjustWallet } from '../src/adjustment.js';
 import { reconcileWallet } from '../src/ledger-reconciliation.js';
 
@@ -42,7 +42,10 @@ async function platformFixture() {
   const rewardsIdentity = createPlatformIdentityVerifier({
     issuer, audience, clientId: 'rewards-service', keys: publicKey, scope: 'wallet:rewards:write',
   });
-  const instance = request(createApp({ jwtSecret, platformIdentity, rewardsIdentity, reviewerToken: randomUUID() }));
+  const platformReviewer = createPlatformReviewerVerifier({
+    issuer, audience, clientId, keys: publicKey, reviewerGroup: 'staging-wallet-reviewers',
+  });
+  const instance = request(createApp({ jwtSecret, platformIdentity, rewardsIdentity, platformReviewer, reviewerToken: randomUUID() }));
   const accessToken = ({ subject = randomUUID(), tokenType = 'at+jwt', claims = {}, expiration = '10m',
     key = privateKey, tokenIssuer = issuer, tokenAudience = audience } = {}) =>
     new SignJWT({ scope: 'wallet:read', client_id: clientId, ...claims })
@@ -50,6 +53,30 @@ async function platformFixture() {
       .setIssuer(tokenIssuer).setAudience(tokenAudience).setIssuedAt().setExpirationTime(expiration).sign(key);
   return { instance, accessToken, platformIdentity };
 }
+
+test('allows a platform reviewer to read only wallets assigned by the signed identity provider', async () => {
+  const { instance, accessToken } = await platformFixture();
+  const member = await accessToken();
+  const enroll = async () => (await instance.post('/api/auth/platform')
+    .auth(await accessToken(), { type: 'bearer' }).expect(201)).body.user.id;
+  const walletId = await enroll();
+  const otherId = await enroll();
+  const wallet = id => '/api/platform/review/wallets/' + id + '/snapshot';
+  const read = (token, id) => instance.get(wallet(id)).auth(token, { type: 'bearer' });
+  const claims = { scope: 'wallet:review', groups: ['staging-wallet-reviewers'], wallet_ids: [walletId] };
+  const reviewer = await accessToken({ claims });
+  await read(member, walletId).expect(403);
+  await read(await accessToken({ claims: { ...claims, groups: ['other-group'] } }), walletId).expect(403);
+  await read(await accessToken({ claims: { ...claims, wallet_ids: [42] } }), walletId).expect(403);
+  const { body } = await read(reviewer, walletId).expect(200);
+  assert.equal(body.wallet.balances.ves, 0);
+  await read(reviewer, otherId).expect(404);
+  await instance.patch(wallet(walletId)).auth(reviewer, { type: 'bearer' }).expect(404);
+  const demoApi = request(createApp({ jwtSecret, demoEnabled: true }));
+  const { body: demo } = await demoApi.post('/api/auth/demo').set('Idempotency-Key', randomUUID()).expect(201);
+  const demoAssignment = await accessToken({ claims: { ...claims, wallet_ids: [demo.user.id] } });
+  await read(demoAssignment, demo.user.id).expect(404);
+});
 
 test('posts one platform credit per rewards event and reconciles both wallets after retries', async () => {
   const { instance, accessToken } = await platformFixture();

@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { Admin } from './admin.jsx';
 import { amount, api, cost, count, currencies, formatDate, saved, useResource } from './api.js';
 import { Ledger, Notice, Status } from './components.jsx';
+import { callbackPath, platformClient, platformEnabled } from './platform-auth.js';
+import { PlatformReview } from './platform-review.jsx';
 import './styles.css';
 
 const sessionKey = 'veloop-rebuild-session';
@@ -10,9 +12,9 @@ const pendingKey = 'veloop-rebuild-withdrawal';
 const route = location.pathname.replace(/\/$/, '') || '/wallet';
 const upiPattern = /^[a-z0-9][a-z0-9._-]{1,127}@[a-z0-9][a-z0-9.-]{1,63}$/;
 
-function SessionExpired({ onExit }) {
+function SessionExpired({ onExit, platform = false }) {
   return <section className="panel sign-in">
-    <h1>Demo session expired</h1>
+    <h1>{platform ? 'Session expired' : 'Demo session expired'}</h1>
     <p>Sign in again to reopen your wallet.</p>
     <button className="primary" onClick={onExit}>Return to sign-in</button>
   </section>;
@@ -28,7 +30,7 @@ function Wallet({ session, onExit }) {
   const snapshot = useResource('/wallet/snapshot?' + query, session.token, revision, true);
   const history = { ...snapshot, data: snapshot.data?.history };
   const latestWithdrawal = snapshot.data?.withdrawals.records[0];
-  if (snapshot.error?.status === 401) return <SessionExpired onExit={onExit} />;
+  if (snapshot.error?.status === 401) return <SessionExpired onExit={onExit} platform={session.platform} />;
   return <>
     <div className="page-head"><div><h1>Wallet overview</h1><p>Track your balances, credits, and withdrawals.</p></div>
       <button onClick={() => setRevision(value => value + 1)} disabled={snapshot.loading}>Refresh</button></div>
@@ -37,7 +39,7 @@ function Wallet({ session, onExit }) {
         <section className="balance-card" aria-labelledby="available">
           <h2 id="available">Available balance</h2>
           <p className="balance-value">{count.format(snapshot.data.wallet.balances.ves)} <span>VEs</span></p>
-          <a className="button primary" href="/payout">Withdraw rewards <span aria-hidden="true">→</span></a>
+          {!session.platform && <a className="button primary" href="/payout">Withdraw rewards <span aria-hidden="true">→</span></a>}
         </section>
         <section className="panel other-balances"><h2>Reward balances</h2>
           <dl>{Object.entries(snapshot.data.wallet.balances).filter(([code]) => code !== 'ves').map(([code, balance]) =>
@@ -51,7 +53,7 @@ function Wallet({ session, onExit }) {
       </div>
       <div className="row-actions">
         <Status value={latestWithdrawal.status} />
-        <a href="/payout#recent-withdrawals">View withdrawal activity</a>
+        {!session.platform && <a href="/payout#recent-withdrawals">View withdrawal activity</a>}
       </div>
     </section>}
     <section className="panel ledger-panel" aria-busy={history.loading}>
@@ -368,4 +370,71 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+function PlatformApp() {
+  const [session, setSession] = useState(null);
+  const [busy, setBusy] = useState(route === callbackPath);
+  const [error, setError] = useState('');
+  const closing = useRef(false);
+  const reviewerEnabled = import.meta.env.VITE_WALLET_PLATFORM_REVIEW === 'true';
+  useEffect(() => {
+    if (route !== callbackPath) return;
+    async function complete() {
+      const callback = location.href;
+      history.replaceState(null, '', '/wallet');
+      try {
+        const result = await platformClient().processSigninResponse(callback);
+        if (!result.access_token) throw new Error('Missing access token.');
+        if (reviewerEnabled && result.userState === 'reviewer') {
+          const { walletIds } = await api('/platform/review/session', result.access_token);
+          setSession({ walletIds, token: result.access_token, reviewer: true });
+          return;
+        }
+        const { user } = await api('/auth/platform', result.access_token, { method: 'POST' });
+        setSession({ user, token: result.access_token, platform: true });
+      } catch {
+        setError('Unable to complete VELOOP sign-in. Try again or contact your administrator.');
+      } finally {
+        setBusy(false);
+      }
+    }
+    void complete();
+  }, []);
+
+  async function signIn(reviewer = false) {
+    if (closing.current) return;
+    closing.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const request = await platformClient().createSigninRequest({
+        prompt: 'select_account',
+        ...(reviewer && { scope: 'openid wallet:review', state: 'reviewer' }),
+      });
+      location.assign(request.url);
+    } catch {
+      closing.current = false;
+      setBusy(false);
+      setError('VELOOP sign-in could not be started. Try again or contact your administrator.');
+    }
+  }
+
+  return <div className="app-frame">
+    <header className="topbar"><div className="topbar-content">
+      <div className="brand"><span className="brand-mark" aria-hidden="true">V</span><span>VELoop<small>Rewards Wallet</small></span></div>
+      {session && <button className="end-demo" onClick={() => setSession(null)}>Sign out of wallet</button>}
+    </div></header>
+    <main className="shell">
+      {session ? session.reviewer ? <PlatformReview session={session} onExit={() => setSession(null)} />
+        : <Wallet session={session} onExit={() => setSession(null)} /> :
+        <section className="panel sign-in">
+          <h1>Rewards wallet</h1>
+          <p>Sign in with your VELOOP account to view your rewards and transaction history.</p>
+          <button className="primary" disabled={busy} onClick={() => signIn()}>{busy ? 'Connecting…' : 'Sign in with VELOOP'}</button>
+          {reviewerEnabled && <button disabled={busy} onClick={() => signIn(true)}>Sign in as reviewer</button>}
+          {error && <Notice error>{error}</Notice>}
+        </section>}
+    </main>
+  </div>;
+}
+
+createRoot(document.getElementById('root')).render(platformEnabled ? <PlatformApp /> : <App />);

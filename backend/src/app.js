@@ -74,9 +74,10 @@ function requirePermission(permission) {
 
 export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previousPayoutKeys = {},
   reviewerToken, reviewerCredentials, demoEnabled = false, demoDailyLimit = 100, demoInviteCode,
-  platformIdentity, rewardsIdentity, sharedRateLimits = false, clientOrigin, trustProxy = 0 }) {
+  platformIdentity, rewardsIdentity, platformReviewer, sharedRateLimits = false, clientOrigin, trustProxy = 0 }) {
   if (demoEnabled && platformIdentity) throw new Error('Use separate API instances for demo and platform identity.');
   if (rewardsIdentity && !platformIdentity) throw new Error('Rewards require platform identity.');
+  if (platformReviewer && !platformIdentity) throw new Error('Platform reviewers require platform identity.');
   const app = express();
   const storeFor = prefix => sharedRateLimits ? new MongoRateStore(prefix) : undefined;
   const keys = { current: payoutKey, version: payoutKeyVersion, previous: previousPayoutKeys };
@@ -144,6 +145,43 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
       const actor = await rewardsIdentity(bearer(req, 8192));
       const { entry, replayed } = await creditPlatformReward(req.body, actor);
       res.status(replayed ? 200 : 201).json({ ledgerId: String(entry._id), replayed });
+    });
+  }
+
+  if (platformReviewer) {
+    const reviewLimit = rateLimit({
+      store: storeFor('platform-review'), limit: 120, windowMs: 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
+    });
+    app.get('/api/platform/review/session', reviewLimit, async (req, res) => {
+      const { walletIds } = await platformReviewer(bearer(req, 8192));
+      const wallets = await User.find({
+        _id: { $in: walletIds }, demo: false, platformIdentity: { $type: 'string' },
+      }).select('_id').lean();
+      res.json({ walletIds: wallets.map(wallet => String(wallet._id)) });
+    });
+    const walletPath = '/api/platform/review/wallets/:walletId';
+    app.use(walletPath, reviewLimit, async (req, res, next) => {
+      const { walletIds } = await platformReviewer(bearer(req, 8192));
+      const { walletId } = req.params;
+      if (!walletIds.includes(walletId.toLowerCase()) ||
+          !await User.exists({ _id: walletId, demo: false, platformIdentity: { $type: 'string' } })) {
+        return errorResponse(res, 404, 'Platform wallet not found.');
+      }
+      next();
+    });
+    app.get(walletPath + '/snapshot', async (req, res) => {
+      const query = historyQuery(req);
+      if (!query) return errorResponse(res, 422, 'Provide valid pagination and an optional currency.');
+      res.json(await walletSnapshot(req.params.walletId, query.page, query.limit, query));
+    });
+    app.get(walletPath + '/withdrawals/:id/events', async (req, res) => {
+      const { id, walletId } = req.params;
+      const query = pageQuery(req);
+      if (!query) return errorResponse(res, 422, 'Use page 1–500 and limit 1–50.');
+      if (!mongoose.isObjectIdOrHexString(id) || !await Withdrawal.exists({ _id: id, userId: walletId })) {
+        return errorResponse(res, 404, 'Withdrawal not found.');
+      }
+      res.json(await withdrawalAudit(id, query));
     });
   }
 
@@ -355,10 +393,7 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
     if (!mongoose.isObjectIdOrHexString(id) || !await Withdrawal.exists({ _id: id, ...reviewerWithdrawalScope(req) })) {
       return errorResponse(res, 404, 'Withdrawal not found.');
     }
-    const { page, limit } = query;
-    const events = await WithdrawalEvent.find({ withdrawalId: id }).sort({ createdAt: 1, _id: 1 })
-      .skip((page - 1) * limit).limit(limit + 1).lean();
-    res.json({ records: events.slice(0, limit), page, limit, hasMore: events.length > limit });
+    res.json(await withdrawalAudit(id, query));
   });
 
   app.use((_req, res) => errorResponse(res, 404, 'Endpoint not found.'));
@@ -373,4 +408,10 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
     return errorResponse(res, 500, 'Wallet request failed.');
   });
   return app;
+}
+
+async function withdrawalAudit(id, { page, limit }) {
+  const events = await WithdrawalEvent.find({ withdrawalId: id }).sort({ createdAt: 1, _id: 1 })
+    .skip((page - 1) * limit).limit(limit + 1).lean();
+  return { records: events.slice(0, limit), page, limit, hasMore: events.length > limit };
 }
