@@ -31,7 +31,9 @@ Use a separate API service and MongoDB database for VELOOP platform accounts wit
 
 The platform client calls `POST /api/auth/platform` with its access token to enroll or reopen a wallet. The initial wallet balances are zero. The same verified issuer and subject resolve to the same wallet, and the token then authorizes requests to `GET /api/wallet`, `GET /api/wallet/transactions`, and `GET /api/wallet/snapshot`. Access tokens are issued and managed by the platform client and its identity provider.
 
-The hosted React site currently uses demo sign-in. Browser sign-in, rewards ingestion, reviewer role mapping, and payout initiation require the approved VELOOP integration settings and staging environment. The platform API serves wallet reads and enrollment while those integrations are pending.
+An optional `WALLET_REWARDS_CLIENT_ID` enables `POST /api/platform/rewards` for an approved service client. Give that confidential client the `wallet:rewards:write` scope through the identity provider and use a different client ID from the browser. The service submits an enrolled `walletId`, a globally unique `eventId`, a supported `currency`, and a positive integer `amount`. A successful credit returns `201` with the ledger ID. Repeating the same event returns the same ledger ID with `200`. Reusing its ID with a different wallet, amount, or currency returns `409`.
+
+The hosted React site currently uses demo sign-in. Browser sign-in, reviewer role mapping, and payouts require the approved VELOOP integration settings and staging environment. The rewards endpoint has been tested in isolation and still needs VELOOP's authorized rewards sender.
 
 ## Reconcile a wallet
 

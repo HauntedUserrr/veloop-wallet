@@ -12,8 +12,9 @@ const port = Number(PORT);
 const trustProxy = Number(TRUST_PROXY_HOPS);
 const demoDailyLimit = Number(DEMO_DAILY_WALLET_LIMIT);
 let platformIdentity;
+let rewardsIdentity;
 try {
-  platformIdentity = platformIdentityFromEnv(process.env);
+  ({ platformIdentity, rewardsIdentity } = platformIdentityFromEnv(process.env));
   if (platformIdentity && DEMO_ENABLED === 'true') throw new Error('Platform identity requires DEMO_ENABLED=false.');
 } catch (error) {
   console.error('Invalid wallet identity configuration.', error.message);
@@ -89,6 +90,7 @@ try {
     payoutKeyVersion: PAYOUT_KEY_VERSION,
     previousPayoutKeys,
     platformIdentity,
+    rewardsIdentity,
     sharedRateLimits: true,
     reviewerToken: REVIEWER_TOKEN,
     reviewerCredentials,

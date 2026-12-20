@@ -49,6 +49,7 @@ const entry = new mongoose.Schema({
   userId: { type: ObjectId, ref: 'User', required: true },
   withdrawalId: { type: ObjectId, ref: 'Withdrawal' },
   adjustmentId: String,
+  rewardEventId: { type: String, select: false },
   actor: String,
   currency: { type: String, enum: currencies, required: true },
   type: { type: String, enum: ['CREDIT', 'DEBIT'], required: true },
@@ -66,6 +67,7 @@ entry.index({ withdrawalId: 1 }, {
   partialFilterExpression: { withdrawalId: { $type: 'objectId' }, source: 'WITHDRAWAL_REVERSAL' },
 });
 entry.index({ userId: 1, adjustmentId: 1 }, { unique: true, partialFilterExpression: { adjustmentId: { $type: 'string' } } });
+entry.index({ rewardEventId: 1 }, { unique: true, partialFilterExpression: { rewardEventId: { $type: 'string' } } });
 
 const positiveInteger = { type: Number, required: true, min: 1, validate: Number.isSafeInteger };
 

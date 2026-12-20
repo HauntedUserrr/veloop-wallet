@@ -8,7 +8,7 @@ import { currencies, LoginSession, User, Wallet, Withdrawal, WithdrawalEvent } f
 import { PayoutError, payoutOptions, retireWithdrawalAttempt, reviewWithdrawal, submitWithdrawal, withdrawalView } from './payout.js';
 import { reviewerAccount } from './reviewer.js';
 import { MongoRateStore } from './rate-store.js';
-import { adjustWallet } from './adjustment.js';
+import { adjustWallet, creditPlatformReward } from './adjustment.js';
 import { enrollPlatformWallet } from './platform-identity.js';
 import { createDemoWallet, listTransactions, listWithdrawals, walletSnapshot } from './wallet.js';
 
@@ -74,8 +74,9 @@ function requirePermission(permission) {
 
 export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previousPayoutKeys = {},
   reviewerToken, reviewerCredentials, demoEnabled = false, demoDailyLimit = 100, demoInviteCode,
-  platformIdentity, sharedRateLimits = false, clientOrigin, trustProxy = 0 }) {
+  platformIdentity, rewardsIdentity, sharedRateLimits = false, clientOrigin, trustProxy = 0 }) {
   if (demoEnabled && platformIdentity) throw new Error('Use separate API instances for demo and platform identity.');
+  if (rewardsIdentity && !platformIdentity) throw new Error('Rewards require platform identity.');
   const app = express();
   const storeFor = prefix => sharedRateLimits ? new MongoRateStore(prefix) : undefined;
   const keys = { current: payoutKey, version: payoutKeyVersion, previous: previousPayoutKeys };
@@ -131,6 +132,18 @@ export function createApp({ jwtSecret, payoutKey, payoutKeyVersion = 'v1', previ
       const identity = await platformIdentity(bearer(req, 8192));
       const { id, created } = await enrollPlatformWallet(identity);
       res.status(created ? 201 : 200).json({ user: { id } });
+    });
+  }
+
+  if (rewardsIdentity) {
+    const rewardLimit = rateLimit({
+      store: storeFor('platform-rewards'), limit: 120, windowMs: 60_000, standardHeaders: 'draft-8', legacyHeaders: false,
+      handler: (_req, res) => errorResponse(res, 429, 'Too many reward events. Try again later.'),
+    });
+    app.post('/api/platform/rewards', rewardLimit, express.json({ limit: '4kb', inflate: false }), async (req, res) => {
+      const actor = await rewardsIdentity(bearer(req, 8192));
+      const { entry, replayed } = await creditPlatformReward(req.body, actor);
+      res.status(replayed ? 200 : 201).json({ ledgerId: String(entry._id), replayed });
     });
   }
 

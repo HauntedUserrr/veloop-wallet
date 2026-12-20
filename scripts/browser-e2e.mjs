@@ -42,6 +42,16 @@ async function screenshot(page, name) {
   if (screenshots) await page.screenshot({ path: join(screenshots, name + '.png'), fullPage: true });
 }
 
+async function verifyResponsiveLayout(page) {
+  const viewport = page.viewportSize();
+  for (const width of [320, 390, 768]) {
+    await page.setViewportSize({ width, height: viewport.height });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+      new URL(page.url()).pathname + ' overflowed at ' + width + 'px');
+  }
+  await page.setViewportSize(viewport);
+}
+
 async function submit(page, { loseReceipt = false } = {}) {
   await page.getByRole('link', { name: 'Withdraw', exact: true }).click();
   await page.getByLabel('Payout amount').selectOption('upi_100');
@@ -123,6 +133,11 @@ try {
   await desk.getByRole('button', { name: 'Sign out' }).click();
 
   await signIn(desk, reviewer.code);
+  await queueItem(desk, approvedId).waitFor();
+  await verifyResponsiveLayout(desk);
+  await desk.setViewportSize({ width: 390, height: 844 });
+  await screenshot(desk, 'reviewer-mobile');
+  await desk.setViewportSize({ width: 1440, height: 900 });
   await queueItem(desk, approvedId).getByRole('button', { name: 'Start processing' }).click();
   await queueItem(desk, approvedId).getByRole('button', { name: 'Confirm', exact: true }).click();
   await desk.getByText('Withdrawal marked processing.').waitFor();
@@ -147,10 +162,13 @@ try {
   mobile.setDefaultTimeout(15_000);
   const mobileOwner = await wallet(mobile);
   await screenshot(mobileOwner, 'wallet-mobile');
-  for (const width of [320, 390]) {
-    await mobileOwner.setViewportSize({ width, height: 844 });
-    assert.equal(await mobileOwner.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  }
+  await verifyResponsiveLayout(mobileOwner);
+  await mobileOwner.getByRole('link', { name: 'Withdraw', exact: true }).click();
+  await mobileOwner.getByLabel('Payout amount').waitFor();
+  await verifyResponsiveLayout(mobileOwner);
+  await screenshot(mobileOwner, 'withdrawal-mobile');
+  await mobileOwner.getByRole('link', { name: 'Wallet', exact: true }).click();
+  await mobileOwner.getByRole('heading', { name: 'Available balance' }).waitFor();
   const rejectedId = await submit(mobileOwner, { loseReceipt: true });
   await desk.getByLabel('Queue status').selectOption('PENDING');
   await queueItem(desk, rejectedId).getByRole('button', { name: 'Reject', exact: true }).click();
@@ -168,7 +186,7 @@ try {
   assert.equal(retry.status(), 200);
   assert.equal(await Ledger.countDocuments({ withdrawalId: rejectedId, source: 'WITHDRAWAL_REVERSAL' }), 1);
   assert.equal(await WithdrawalEvent.countDocuments({ withdrawalId: rejectedId, to: 'REJECTED' }), 1);
-  console.log('PASS mobile: no viewport overflow, invalid UPI, lost receipt recovery after re-sign-in, rejection and single refund');
+  console.log('PASS mobile: wallet, payout and reviewer layouts at 320/390/768 px, invalid UPI, receipt recovery, rejection and one refund');
 
   const cancelledId = await submit(mobileOwner);
   await queueItem(desk, cancelledId).getByRole('button', { name: 'Start processing' }).click();

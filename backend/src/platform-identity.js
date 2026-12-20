@@ -17,16 +17,27 @@ export function platformIdentityFromEnv(env) {
   const jwksUrl = env.WALLET_IDENTITY_JWKS_URL;
   const audience = env.WALLET_IDENTITY_AUDIENCE;
   const clientId = env.WALLET_IDENTITY_CLIENT_ID;
-  if (![issuer, jwksUrl, audience, clientId].some(value => value !== undefined)) return;
+  const rewardsClientId = env.WALLET_REWARDS_CLIENT_ID;
+  if (![issuer, jwksUrl, audience, clientId, rewardsClientId].some(value => value !== undefined)) return {};
   if (![issuer, jwksUrl, audience, clientId].every(value => typeof value === 'string' && value.trim() === value && value)) {
     throw new Error('Configure all four wallet identity settings.');
   }
   if (audience === clientId) throw new Error('The API audience must be distinct from the client ID.');
+  if (rewardsClientId !== undefined && (!rewardsClientId.trim() || rewardsClientId.trim() !== rewardsClientId ||
+      [clientId, audience].includes(rewardsClientId))) {
+    throw new Error('Use a distinct client ID for the trusted rewards service.');
+  }
   httpsUrl(issuer);
-  return createPlatformIdentityVerifier({ issuer, audience, clientId, keys: createRemoteJWKSet(httpsUrl(jwksUrl), { timeoutDuration: 5000 }) });
+  const keys = createRemoteJWKSet(httpsUrl(jwksUrl), { timeoutDuration: 5000 });
+  return {
+    platformIdentity: createPlatformIdentityVerifier({ issuer, audience, clientId, keys }),
+    rewardsIdentity: rewardsClientId && createPlatformIdentityVerifier({
+      issuer, audience, clientId: rewardsClientId, keys, scope: 'wallet:rewards:write',
+    }),
+  };
 }
 
-export function createPlatformIdentityVerifier({ issuer, audience, clientId, keys }) {
+export function createPlatformIdentityVerifier({ issuer, audience, clientId, keys, scope = 'wallet:read' }) {
   return async token => {
     if (!token) throw new PayoutError(401, 'PLATFORM_SIGN_IN_REQUIRED', 'Sign in with your platform account.');
     let result;
@@ -51,7 +62,7 @@ export function createPlatformIdentityVerifier({ issuer, audience, clientId, key
         payload.exp <= payload.iat || payload.exp - payload.iat > 15 * 60) {
       throw new PayoutError(401, 'PLATFORM_SIGN_IN_REQUIRED', 'Sign in with your platform account.');
     }
-    if (typeof payload.scope !== 'string' || !payload.scope.split(' ').includes('wallet:read')) {
+    if (typeof payload.scope !== 'string' || !payload.scope.split(' ').includes(scope)) {
       throw new PayoutError(403, 'PLATFORM_WALLET_PERMISSION_REQUIRED', 'This account is not authorized to access the wallet.');
     }
     return createHash('sha256').update(JSON.stringify([issuer, payload.sub])).digest('hex');

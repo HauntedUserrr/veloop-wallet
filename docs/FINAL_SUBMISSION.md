@@ -19,8 +19,8 @@ The VELoop Rewards Wallet lets users track five reward currencies, filter their 
 
 ## Verification and production handoff
 
-The automated suite includes 42 backend cases and four browser scenarios. It covers concurrent withdrawals, repeated approvals and rejections, cancellation, one-time refunds, rollback on write failure, cross-tab receipt recovery, role checks, and balance and ledger reconciliation. The [quality review](QUALITY_REVIEW.md) records which checks were run on the hosted demo.
+The automated suite includes 43 backend cases and four browser scenarios. It covers concurrent withdrawals, repeated approvals and rejections, cancellation, one-time refunds, rollback on write failure, cross-tab receipt recovery, role checks, and balance and ledger reconciliation. Browser checks cover the wallet, withdrawal form, and reviewer dashboard at 320, 390, and 768 px. The [quality review](QUALITY_REVIEW.md) records which checks were run on the hosted demo.
 
-The submission includes a separate platform-account API for wallet enrollment and ledger reads. It verifies externally issued access tokens and creates wallets with zero opening balances. Tests use locally generated signing keys to verify concurrent enrollment, wallet ownership, and token and scope validation. [Platform API setup](../README.md#platform-account-api).
+The submission includes a separate platform-account API for wallet enrollment, ledger reads, and reward credits from an authorized service. Tests use locally generated signing keys to verify token and scope validation, wallet ownership, concurrent enrollment, and exactly one credit per reward event. [Platform API setup](../README.md#platform-account-api).
 
 The hosted site uses demo sign-in, sample credits, and simulated UPI decisions. Connecting the platform API to VELOOP requires the approved staging identity settings, browser client, reviewer role mapping, and rewards source. Payout integration requires the approved provider's sandbox, including verification of settlement, failures, and reversals. [Production handoff](NEXT_REVIEW.md).

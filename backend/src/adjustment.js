@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { currencies, Ledger, Wallet, Withdrawal } from './models.js';
+import { currencies, Ledger, User, Wallet, Withdrawal } from './models.js';
 import { PayoutError } from './payout.js';
 
 export async function adjustWallet(userId, input, actor) {
@@ -13,15 +13,49 @@ export async function adjustWallet(userId, input, actor) {
     throw new PayoutError(422, 'INVALID_ADJUSTMENT', 'Provide an adjustment ID, currency, type, positive integer amount and description.');
   }
 
-  const identity = { userId, adjustmentId };
+  return applyLedgerChange({
+    userId, identity: { userId, adjustmentId }, currency, type, amount, description: description.trim(),
+    actor, source: type === 'CREDIT' ? 'ADMIN_CREDIT' : 'ADMIN_DEBIT',
+  });
+}
+
+export async function creditPlatformReward(input, actor) {
+  const { walletId, eventId, currency, amount } = input ?? {};
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      Object.keys(input).some(field => !['walletId', 'eventId', 'currency', 'amount'].includes(field)) ||
+      !mongoose.isObjectIdOrHexString(walletId) || typeof eventId !== 'string' ||
+      !/^[a-zA-Z0-9_-]{8,80}$/.test(eventId) || !currencies.includes(currency) ||
+      !Number.isSafeInteger(amount) || amount < 1) {
+    throw new PayoutError(422, 'INVALID_REWARD_EVENT', 'Provide a wallet ID, a unique event ID, a currency, and a positive integer amount.');
+  }
+  const applyReward = () => applyLedgerChange({
+    userId: walletId, identity: { rewardEventId: eventId }, currency, type: 'CREDIT', amount,
+    description: 'Platform reward', actor, source: 'PLATFORM_REWARD',
+  });
+  try {
+    return await applyReward();
+  } catch (error) {
+    if (error.code !== 11000 || !error.keyPattern?.rewardEventId) throw error;
+    return applyReward();
+  }
+}
+
+function applyLedgerChange({ userId, identity, currency, type, amount, description, actor, source }) {
   const path = 'balances.' + currency;
   const credit = type === 'CREDIT';
   const delta = credit ? amount : -amount;
+  const reward = source === 'PLATFORM_REWARD';
   return mongoose.connection.transaction(async session => {
+    if (reward && !await User.exists({
+      _id: userId, demo: false, platformIdentity: { $type: 'string' },
+    }).session(session)) {
+      throw new PayoutError(404, 'WALLET_NOT_FOUND', 'Platform wallet not found.');
+    }
     const existing = await Ledger.findOne(identity).session(session).lean();
     if (existing) {
-      if (existing.currency !== currency || existing.type !== type || existing.amount !== amount
-        || existing.description !== description.trim()) {
+      if (String(existing.userId) !== String(userId).toLowerCase() || existing.currency !== currency ||
+          existing.type !== type || existing.amount !== amount || existing.description !== description) {
+        if (reward) throw new PayoutError(409, 'REWARD_EVENT_CONFLICT', 'This event ID already belongs to another credit.');
         throw new PayoutError(409, 'ADJUSTMENT_CONFLICT', 'This adjustment ID already belongs to another entry.');
       }
       return { entry: existing, replayed: true };
@@ -51,8 +85,7 @@ export async function adjustWallet(userId, input, actor) {
     }
 
     const [entry] = await Ledger.create([{
-      ...identity, currency, type, amount, balanceBefore, balanceAfter,
-      source: credit ? 'ADMIN_CREDIT' : 'ADMIN_DEBIT', description: description.trim(), actor,
+      ...identity, userId, currency, type, amount, balanceBefore, balanceAfter, source, description, actor,
     }], { session });
     return { entry, replayed: false };
   }, { writeConcern: { w: 'majority' } });

@@ -16,11 +16,11 @@ transforming...
 rendering chunks...
 computing gzip size...
 dist/index.html                   0.40 kB │ gzip:  0.28 kB
-dist/assets/index-Dz35A_lx.css    9.89 kB │ gzip:  3.15 kB
-dist/assets/index-m_rSrBq0.js   249.30 kB │ gzip: 76.88 kB
-✓ built in 1.62s
+dist/assets/index-3FjmAKty.css    9.95 kB │ gzip:  3.16 kB
+dist/assets/index-CIDmhkCS.js   249.30 kB │ gzip: 76.88 kB
+✓ built in 1.16s
 Withdrawal refund index preflight passed.
 PASS desktop: currency history, observer denial, withdrawal approval, audit trail, balance and pagination
-PASS mobile: no viewport overflow, invalid UPI, lost receipt recovery after re-sign-in, rejection and single refund
+PASS mobile: wallet, payout and reviewer layouts at 320/390/768 px, invalid UPI, receipt recovery, rejection and one refund
 PASS cancellation: processing withdrawal cancelled in reviewer UI, one refund and reconciled balance
 PASS recovery: a second tab safely closed an uncommitted attempt without a debit

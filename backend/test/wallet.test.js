@@ -10,6 +10,7 @@ import { createApp } from '../src/app.js';
 import { connectDatabase, DemoBudget, Ledger, User, Wallet } from '../src/models.js';
 import { createPlatformIdentityVerifier, platformIdentityFromEnv } from '../src/platform-identity.js';
 import { adjustWallet } from '../src/adjustment.js';
+import { reconcileWallet } from '../src/ledger-reconciliation.js';
 
 const jwtSecret = randomBytes(32).toString('hex');
 const api = request(createApp({ jwtSecret, demoEnabled: true }));
@@ -38,7 +39,10 @@ async function platformFixture() {
   const clientId = 'staging-wallet-client';
   const { privateKey, publicKey } = await generateKeyPair('RS256');
   const platformIdentity = createPlatformIdentityVerifier({ issuer, audience, clientId, keys: publicKey });
-  const instance = request(createApp({ jwtSecret, platformIdentity, reviewerToken: randomUUID() }));
+  const rewardsIdentity = createPlatformIdentityVerifier({
+    issuer, audience, clientId: 'rewards-service', keys: publicKey, scope: 'wallet:rewards:write',
+  });
+  const instance = request(createApp({ jwtSecret, platformIdentity, rewardsIdentity, reviewerToken: randomUUID() }));
   const accessToken = ({ subject = randomUUID(), tokenType = 'at+jwt', claims = {}, expiration = '10m',
     key = privateKey, tokenIssuer = issuer, tokenAudience = audience } = {}) =>
     new SignJWT({ scope: 'wallet:read', client_id: clientId, ...claims })
@@ -46,6 +50,41 @@ async function platformFixture() {
       .setIssuer(tokenIssuer).setAudience(tokenAudience).setIssuedAt().setExpirationTime(expiration).sign(key);
   return { instance, accessToken, platformIdentity };
 }
+
+test('posts one platform credit per rewards event and reconciles both wallets after retries', async () => {
+  const { instance, accessToken } = await platformFixture();
+  const owner = await accessToken();
+  const other = await accessToken();
+  const machine = await accessToken({ claims: { client_id: 'rewards-service', scope: 'wallet:rewards:write' } });
+  const wrongScope = await accessToken({ claims: { client_id: 'rewards-service' } });
+  const enroll = token => instance.post('/api/auth/platform').auth(token, { type: 'bearer' });
+  const walletId = (await enroll(owner).expect(201)).body.user.id;
+  const otherId = (await enroll(other).expect(201)).body.user.id;
+  const reward = { walletId, eventId: randomUUID(), currency: 'gems', amount: 32 };
+  const send = (token, body = reward) => instance.post('/api/platform/rewards').auth(token, { type: 'bearer' }).send(body);
+
+  await send(owner).expect(401);
+  await send(wrongScope).expect(403);
+  await enroll(machine).expect(401);
+  await send(machine, { ...reward, amount: -10 }).expect(422);
+  await send(machine, { ...reward, walletId: new mongoose.Types.ObjectId().toString() }).expect(404);
+  const attempts = await Promise.all([send(machine), send(machine)]);
+  assert.deepEqual(attempts.map(result => result.status).sort(), [200, 201]);
+  assert.equal(attempts[0].body.ledgerId, attempts[1].body.ledgerId);
+  await send(machine, { ...reward, amount: 33 }).expect(409);
+  await send(machine, { ...reward, walletId: otherId }).expect(409);
+  const crossWalletEvent = randomUUID();
+  const simultaneous = await Promise.all([
+    send(machine, { ...reward, eventId: crossWalletEvent }),
+    send(machine, { ...reward, eventId: crossWalletEvent, walletId: otherId }),
+  ]);
+  assert.deepEqual(simultaneous.map(result => result.status).sort(), [201, 409]);
+
+  const wallets = await Wallet.find({ _id: { $in: [walletId, otherId] } }).lean();
+  assert.equal(wallets.reduce((sum, wallet) => sum + wallet.balances.gems, 0), 64);
+  assert.equal(await Ledger.countDocuments({ source: 'PLATFORM_REWARD', userId: { $in: [walletId, otherId] } }), 2);
+  for (const id of [walletId, otherId]) assert.equal((await reconcileWallet(id)).consistent, true);
+});
 
 test('enrolls one real account wallet without demo credits and scopes the ledger to verified ownership', async () => {
   const { instance, accessToken } = await platformFixture();

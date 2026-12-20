@@ -149,7 +149,8 @@ fieldset { width: 100%; margin: 0; padding: 0; border: 0; }
 label { display: grid; width: min(100%, 30rem); gap: .3rem; font-weight: 600; }
 label :is(input, textarea, select) { width: 100%; min-width: 0; font-weight: 400; }
 textarea { resize: vertical; min-height: 5rem; }
-.inline-field { display: flex; align-items: center; width: auto; gap: .5rem; }
+.inline-field { display: flex; flex-wrap: wrap; align-items: center; width: auto; gap: .5rem; }
+.inline-field select { width: auto; max-width: 100%; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: .75rem; width: min(100%, 30rem); }
 .confirmation { margin-top: 1rem; padding: 1rem; background: #f3f7f6; border: 1px solid var(--line); border-radius: .65rem; overflow-wrap: anywhere; }
 .confirmation .row-actions { margin-top: .6rem; }
