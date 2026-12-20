@@ -30,10 +30,15 @@ async function signIn(page, code) {
   await page.getByRole('heading', { name: 'Reviewer workspace' }).waitFor();
 }
 
-async function wallet(context) {
+async function wallet(context, { checkLanding = false } = {}) {
   const page = await context.newPage();
   await page.goto('/wallet');
-  await page.getByRole('button', { name: 'Start demo' }).click();
+  if (checkLanding) {
+    await page.getByRole('heading', { name: 'Rewards wallet', exact: true }).waitFor();
+    await verifyResponsiveLayout(page);
+    await screenshot(page, 'landing-mobile');
+  }
+  await page.getByRole('button', { name: 'Open review wallet' }).click();
   await page.getByRole('heading', { name: 'Available balance' }).waitFor();
   return page;
 }
@@ -61,6 +66,9 @@ async function submit(page, { loseReceipt = false } = {}) {
   await page.getByRole('button', { name: 'Use sample UPI ID' }).click();
   await page.getByRole('button', { name: 'Review withdrawal', exact: true }).click();
   if (loseReceipt) {
+    await page.getByRole('heading', { name: 'Confirm withdrawal' }).waitFor();
+    await verifyResponsiveLayout(page);
+    await screenshot(page, 'withdrawal-review-mobile');
     await page.route('**/api/withdrawals', async route => {
       const committed = await route.fetch();
       assert.equal(committed.status(), 201);
@@ -69,7 +77,7 @@ async function submit(page, { loseReceipt = false } = {}) {
     await page.getByRole('button', { name: 'Confirm withdrawal', exact: true }).click();
     await page.getByRole('alert').filter({ hasText: 'Check your receipt' }).waitFor();
     await page.getByRole('button', { name: 'End demo', exact: true }).click();
-    await page.getByRole('button', { name: 'Start demo' }).click();
+    await page.getByRole('button', { name: 'Open review wallet' }).click();
     await page.getByRole('button', { name: 'Check receipt' }).click();
   } else {
     await page.getByRole('button', { name: 'Confirm withdrawal', exact: true }).click();
@@ -151,6 +159,7 @@ try {
   await owner.goto('/wallet');
   await owner.getByRole('heading', { name: 'Available balance' }).waitFor();
   assert.match(await owner.locator('.balance-value').innerText(), /5,500/);
+  await owner.getByRole('region', { name: 'Latest withdrawal' }).getByText('approved', { exact: true }).waitFor();
   await owner.getByRole('row').filter({ hasText: /UPI redemption.*approved/s }).waitFor();
   await owner.getByRole('button', { name: 'Next', exact: true }).click();
   await owner.getByText('Page 2', { exact: true }).waitFor();
@@ -160,7 +169,7 @@ try {
 
   const mobile = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   mobile.setDefaultTimeout(15_000);
-  const mobileOwner = await wallet(mobile);
+  const mobileOwner = await wallet(mobile, { checkLanding: true });
   await screenshot(mobileOwner, 'wallet-mobile');
   await verifyResponsiveLayout(mobileOwner);
   await mobileOwner.getByRole('link', { name: 'Withdraw', exact: true }).click();
@@ -186,7 +195,7 @@ try {
   assert.equal(retry.status(), 200);
   assert.equal(await Ledger.countDocuments({ withdrawalId: rejectedId, source: 'WITHDRAWAL_REVERSAL' }), 1);
   assert.equal(await WithdrawalEvent.countDocuments({ withdrawalId: rejectedId, to: 'REJECTED' }), 1);
-  console.log('PASS mobile: wallet, payout and reviewer layouts at 320/390/768 px, invalid UPI, receipt recovery, rejection and one refund');
+  console.log('PASS mobile: landing, wallet, payout, confirmation and reviewer layouts at 320/390/768 px, invalid UPI, receipt recovery, rejection and one refund');
 
   const cancelledId = await submit(mobileOwner);
   await queueItem(desk, cancelledId).getByRole('button', { name: 'Start processing' }).click();

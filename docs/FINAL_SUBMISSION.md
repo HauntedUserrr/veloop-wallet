@@ -12,7 +12,7 @@ The VELoop Rewards Wallet lets users track five reward currencies, filter their 
 
 ## Demo walkthrough
 
-1. Open the wallet and select **Start demo**. The wallet starts with 25,000 VEs. Switch the transaction history filter to **Gems** to see the corresponding opening entry.
+1. Open the wallet and select **Open review wallet**. The wallet starts with 25,000 VEs. Switch the transaction history filter to **Gems** to see the corresponding opening entry.
 2. On **Withdraw**, select the sample ₹10 tier and **Use sample UPI ID**. Confirm the request. The wallet should show a single 2,400 VE debit, a receipt, and 22,600 VEs remaining.
 3. With an assigned reviewer account, reject the request and enter a reason. The wallet should show one 2,400 VE refund and return to 25,000 VEs. Use a separate request to demonstrate approval, which retains the debit. Reviewer access codes are shared privately.
 4. Run the [read-only reconciliation command](../README.md#reconcile-a-wallet) against a test wallet to compare all five balances with its ledger and verify the linked withdrawal debits and refunds.

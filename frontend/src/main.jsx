@@ -13,8 +13,8 @@ const upiPattern = /^[a-z0-9][a-z0-9._-]{1,127}@[a-z0-9][a-z0-9.-]{1,63}$/;
 function SessionExpired({ onExit }) {
   return <section className="panel sign-in">
     <h1>Demo session expired</h1>
-    <p>Sign in again to reopen your demo wallet.</p>
-    <button className="primary" onClick={onExit}>Return to demo sign-in</button>
+    <p>Sign in again to reopen your wallet.</p>
+    <button className="primary" onClick={onExit}>Return to sign-in</button>
   </section>;
 }
 
@@ -27,9 +27,10 @@ function Wallet({ session, onExit }) {
   if (cursors.at(-1)) query.set('after', cursors.at(-1));
   const snapshot = useResource('/wallet/snapshot?' + query, session.token, revision, true);
   const history = { ...snapshot, data: snapshot.data?.history };
+  const latestWithdrawal = snapshot.data?.withdrawals.records[0];
   if (snapshot.error?.status === 401) return <SessionExpired onExit={onExit} />;
   return <>
-    <div className="page-head"><div><h1>Wallet overview</h1><p>View your rewards balances and transaction activity.</p></div>
+    <div className="page-head"><div><h1>Wallet overview</h1><p>Track your balances, credits, and withdrawals.</p></div>
       <button onClick={() => setRevision(value => value + 1)} disabled={snapshot.loading}>Refresh</button></div>
     {snapshot.data &&
       <div className="wallet-grid">
@@ -43,6 +44,16 @@ function Wallet({ session, onExit }) {
             <div key={code}><dt>{currencies[code]}</dt><dd>{count.format(balance)}</dd></div>)}</dl>
         </section>
       </div>}
+    {latestWithdrawal && <section className="panel withdrawal-overview" aria-label="Latest withdrawal">
+      <div>
+        <h2>Latest withdrawal</h2>
+        <p><strong>{amount(latestWithdrawal)}</strong> via UPI <span aria-hidden="true">·</span> {cost(latestWithdrawal)}</p>
+      </div>
+      <div className="row-actions">
+        <Status value={latestWithdrawal.status} />
+        <a href="/payout#recent-withdrawals">View withdrawal activity</a>
+      </div>
+    </section>}
     <section className="panel ledger-panel" aria-busy={history.loading}>
       <div className="section-head"><div><h2>Transaction history</h2><p className="field-note">Credits, withdrawals and refunds</p></div>
         <div className="inline-field"><label htmlFor="history-currency">Currency</label><select id="history-currency" value={currency} onChange={event => { setCurrency(event.target.value); setCursors([null]); }}>
@@ -199,7 +210,8 @@ function Payout({ session, onExit }) {
   const currentReceipt = snapshot.data?.withdrawals.records.find(item => item.id === receipt?.id) ?? receipt;
   if (snapshot.error?.status === 401 || catalog.error?.status === 401) return <SessionExpired onExit={onExit} />;
   return <>
-    <div className="page-head"><div><h1>Withdraw rewards</h1><p>Simulated UPI payouts using demo credits.</p></div>
+    <div className="page-head"><div><span className="workspace-tag">Simulated payout</span>
+      <h1>Withdraw rewards</h1><p>Choose a UPI payout amount and review the cost in VE.</p></div>
       <button onClick={refresh} disabled={snapshot.loading || catalog.loading}>Refresh</button></div>
     {failure && <Notice error>{failure}</Notice>}
     {(snapshot.error || catalog.error) && <Notice error>{(snapshot.error ?? catalog.error).message}</Notice>}
@@ -208,9 +220,13 @@ function Payout({ session, onExit }) {
     {pending && <Notice>Confirmation is still unavailable. <button onClick={checkStatus} disabled={busy}>Check receipt</button>{' '}
       <button onClick={retirePending} disabled={busy}>Close unresolved attempt</button></Notice>}
     <div className="payout-grid">
-      <section className="panel">
+      <section className="panel payout-form-panel">
         <h2>UPI withdrawal</h2>
-        {(catalog.data || pending) && <form onSubmit={confirm}>
+        <ol className="withdrawal-steps" aria-label="Withdrawal progress">
+          <li aria-current={confirmation ? undefined : 'step'}>Details</li>
+          <li aria-current={confirmation ? 'step' : undefined}>Review</li>
+        </ol>
+        {(catalog.data || pending) && <form hidden={!!confirmation} onSubmit={confirm}>
           <label>Payout amount<select value={pending?.option.id ?? selection} disabled={!!pending || busy || !!confirmation}
             required onChange={event => setSelection(event.target.value)}>
             <option value="">Select amount</option>
@@ -238,12 +254,18 @@ function Payout({ session, onExit }) {
         </form>}
         {confirmation && <section className="confirmation" aria-label="Confirm withdrawal">
           <h3>Confirm withdrawal</h3>
-          <p>Request a simulated {amount(confirmation.option)} payout to <strong>{confirmation.upiId}</strong> using {cost(confirmation.option)}.</p>
+          <dl className="confirmation-details">
+            <div><dt>Simulated payout</dt><dd>{amount(confirmation.option)}</dd></div>
+            <div><dt>Cost</dt><dd>{cost(confirmation.option)}</dd></div>
+            <div><dt>UPI ID</dt><dd>{confirmation.upiId}</dd></div>
+            {!pending && !insufficient && Number.isFinite(balance) && <div><dt>Balance after withdrawal</dt>
+              <dd>{count.format(balance - confirmation.option.cost)} {currencies[confirmation.option.currency]}</dd></div>}
+          </dl>
           <div className="row-actions"><button disabled={busy} onClick={() => { setConfirmation(null); requestAnimationFrame(() => upiInput.current?.focus()); }}>Cancel</button>
             <button autoFocus className="primary" disabled={busy} onClick={submit}>{busy ? 'Submitting…' : 'Confirm withdrawal'}</button></div>
         </section>}
       </section>
-      <section className="panel"><h2>Recent withdrawals</h2>
+      <section className="panel recent-withdrawals" id="recent-withdrawals"><h2>Recent withdrawals</h2>
         {snapshot.data && (snapshot.data.withdrawals.records.length ? <ul className="activity-list">
           {snapshot.data.withdrawals.records.map(item => <li key={item.id}>
             <div><strong>{amount(item)} via UPI</strong><small>{formatDate(item.createdAt)} · {cost(item)}</small>
@@ -253,7 +275,7 @@ function Payout({ session, onExit }) {
             <div className="row-actions"><Status value={item.status} />
               {item.status === 'PENDING' && <button disabled={busy} onClick={() => cancelWithdrawal(item.id)}>Cancel pending withdrawal</button>}
             </div>
-          </li>)}</ul> : <p className="empty">No withdrawals yet.</p>)}
+          </li>)}</ul> : <div className="withdrawal-empty"><span aria-hidden="true">↗</span><p>No withdrawals yet.</p></div>)}
       </section>
     </div>
   </>;
@@ -321,19 +343,25 @@ function App() {
       {route === '/admin' ? <Admin /> : session ? route === '/payout' ? <Payout session={session} onExit={endDemo} /> : <Wallet session={session} onExit={endDemo} /> :
         <section className="welcome">
           <div className="welcome-content">
-            <p className="eyebrow">Demo workspace</p>
+            <span className="workspace-tag">Review environment</span>
             <h1>Rewards wallet</h1>
-            <p className="welcome-copy">Manage your reward balances, explore your ledger, and test a UPI withdrawal with demo credits.</p>
+            <p className="welcome-copy">Check reward balances, follow your transactions, and review a UPI withdrawal.</p>
             {inviteRequired && <label>Demo invitation code<input type="password" value={invite}
               maxLength={256} onChange={event => setInvite(event.target.value)} /></label>}
-            <button className="primary" disabled={busy || (inviteRequired && !invite.trim())} onClick={startDemo}>{busy ? 'Opening wallet…' : 'Start demo'} <span aria-hidden="true">↗</span></button>
+            <button className="primary welcome-action" disabled={busy || (inviteRequired && !invite.trim())}
+              onClick={startDemo}>{busy ? 'Opening wallet…' : 'Open review wallet'} <span aria-hidden="true">↗</span></button>
+            <p className="review-disclosure">Uses sample credits and simulated UPI payouts.</p>
             {busy && <p role="status">Connecting to the wallet API…</p>}
             {error && <Notice error>{error}</Notice>}
           </div>
           <aside className="welcome-preview balance-card">
-            <h2>Starting demo balance</h2>
-            <p className="balance-value">25,000 <span>VEs</span></p>
-            <p>Simulated withdrawals only</p>
+            <div className="preview-brand"><span className="brand-mark" aria-hidden="true">V</span> VELoop Wallet</div>
+            <h2>What you can review</h2>
+            <ul className="preview-workflow">
+              <li>Balances and currency filters</li>
+              <li>Withdrawal quotes and receipts</li>
+              <li>Refunds recorded in the ledger</li>
+            </ul>
           </aside>
         </section>}
     </main>
